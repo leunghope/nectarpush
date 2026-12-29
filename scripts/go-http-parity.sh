@@ -325,12 +325,8 @@ content_type_of() {
 }
 
 cookie_markers() {
-	# One "<COOKIE>" line per Set-Cookie header, preserving the count.
-	local n
-	n="$(grep -ci '^set-cookie:' "$1" 2>/dev/null || true)"
-	[ -n "$n" ] || n=0
-	local i
-	for i in $(seq 1 "$n"); do echo "<COOKIE>"; done
+	# Emit one marker per header. BSD seq 1 0 would emit two for an empty set.
+	awk 'tolower($0) ~ /^set-cookie:/ { print "<COOKIE>" }' "$1"
 }
 
 json_str() { jq -Rn --arg s "$1" '$s'; }

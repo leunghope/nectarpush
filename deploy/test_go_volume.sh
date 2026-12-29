@@ -11,7 +11,8 @@ restored_volume="np-restore-$source_volume"
 echo "备份目录 ${out}，原卷 ${source_volume}，恢复卷 ${restored_volume}"
 SESSION_SECRET=$(openssl rand -hex 32)
 ENCRYPTION_KEY=$(openssl rand -hex 32)
-export SESSION_SECRET ENCRYPTION_KEY
+NP_DRILL_PASSWORD=$(openssl rand -hex 9)
+export SESSION_SECRET ENCRYPTION_KEY NP_DRILL_PASSWORD
 
 container=""
 trap 'if [[ -n "$container" ]]; then docker stop "$container" >/dev/null; fi' EXIT
@@ -27,6 +28,7 @@ check_startup() {
   done
   [[ "$state" == running/healthy ]] || { echo "启动失败 $state" >&2; return 1; }
   docker exec "$container" test -s /data/nectarpush.db
+  python3 -B check_go_messages.py "$container" "$2" "$out/first-message"
   docker stop -t 15 "$container" >/dev/null
   [[ $(docker inspect -f '{{.State.ExitCode}}' "$container") == 0 ]] || return 1
   container=""
@@ -37,14 +39,14 @@ checksum() {
     --mount "type=volume,src=$1,dst=/data,readonly" "$NP_IMAGE" /data/nectarpush.db
 }
 
-check_startup "$source_volume"
+check_startup "$source_volume" seed
 before=$(checksum "$source_volume")
 bash backup.sh -v "$source_volume" -o "$out"
 bash restore.sh "$out"/*.tar.gz -v "$restored_volume"
 restored=$(checksum "$restored_volume")
 [[ -n "$before" && "$before" == "$restored" ]] || { echo "恢复卷校验失败" >&2; exit 1; }
-check_startup "$restored_volume"
+check_startup "$restored_volume" restore
 original=$(checksum "$source_volume")
 [[ "$before" == "$original" ]] || { echo "原卷发生变化" >&2; exit 1; }
-check_startup "$source_volume"
+check_startup "$source_volume" rollback
 echo "Go 镜像健康检查、停机归档、新卷恢复和原卷回切通过"
