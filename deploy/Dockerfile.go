@@ -1,4 +1,4 @@
-# NectarPush Go 后端候选镜像
+# NectarPush Go release image
 #
 # 构建（上下文必须是仓库根）：
 #   docker build -f deploy/Dockerfile.go -t nectarpush-go:local .

@@ -8,13 +8,13 @@
 
 | 目标 | 开发入口 | 主要前提 |
 | --- | --- | --- |
-| 修改 Go 或验证单二进制 | [本地运行 Go](#本地运行-go) | Go、Make、Web 和共享类型工具链，可不检出 `apps/api` |
-| 调试发布后端或比对两端 | [本地运行 Node](#本地运行-node) | 完整工作区、Prisma 和独立 SQLite 数据库 |
+| 调试正式后端或验证单二进制 | [本地运行 Go](#本地运行-go) | Go、Make、Web 和共享类型工具链，可不检出 `apps/api` |
+| 调试 Node 回滚版本或比对两端 | [本地运行 Node](#本地运行-node) | 完整工作区、Prisma 和独立 SQLite 数据库 |
 | 只做回归 | [构建和验证](#构建和验证) | 先停止占用测试端口的开发实例，测试自行创建合成库 |
 
 ### 本地运行 Go
 
-在可信开发网络中，准备 [go.mod](apps/api-go/go.mod) 要求的工具链和空闲的 3000 端口。首轮按顺序构建，将本次使用的临时目录保留到调试结束。
+在可信开发网络中，准备 [go.mod](apps/api-go/go.mod) 要求的工具链和空闲的 3000 端口。安装依赖后，已设置 `DATABASE_URL` 和 `SESSION_SECRET` 的环境可直接运行 `pnpm api` 构建页面并启动 Go。使用已有数据库时还需保留原 `ENCRYPTION_KEY`。首次试用可按以下步骤分开构建和启动。
 
 ```bash
 pnpm install --frozen-lockfile --filter web... --filter @nectarpush/shared &&
@@ -50,10 +50,10 @@ export SESSION_SECRET="$(openssl rand -hex 32)"
 export ENCRYPTION_KEY="$(openssl rand -hex 32)"
 export CORS_ORIGINS="http://127.0.0.1:5173,http://localhost:5173"
 pnpm --filter api exec prisma migrate deploy
-pnpm api
+pnpm api:node
 ```
 
-`pnpm api` 生成 Prisma 客户端并启动 Nest 监听，建表迁移需提前执行。服务监听 3000 端口，限定在可信开发网络使用。用 `curl -fsS http://127.0.0.1:3000/api/health` 检查 API。
+`pnpm api:node` 生成 Prisma 客户端并启动 Nest 监听，建表迁移需提前执行。服务监听 3000 端口，限定在可信开发网络使用。用 `curl -fsS http://127.0.0.1:3000/api/health` 检查 API。
 
 **终端二，启动工作台**。运行 `pnpm --filter web dev`，访问 [Vite 本地地址](http://127.0.0.1:5173)。空库按[初次登录](docs/DEPLOYMENT.md#初次登录)完成改密。[Vite 配置](apps/web/vite.config.ts)会把 API、推送、Webhook 和 WebSocket 请求代理到 3000 端口。
 
@@ -95,7 +95,7 @@ bash scripts/verify.sh --go
 | --- | --- | --- |
 | 前端快速检查 | `pnpm --filter web typecheck` 和 `pnpm --filter web test` | TypeScript 和组件测试 |
 | 本地迭代 | `bash scripts/verify.sh --no-e2e` | 共享类型与 OpenAPI 一致性、类型检查、API 与 Web 构建、两端单测与集成测试 |
-| 提交前完整检查 | `pnpm run verify` | 上述步骤加 Playwright，默认驱动 Node |
+| 提交前完整检查 | `pnpm run verify` | 执行 `--go`，覆盖 Go 构建、测试、静态检查、双端互操作和 Node 浏览器回归。另用 `pnpm --filter web e2e:go` 检查正式后端 |
 | Go 相关修改 | `bash scripts/verify.sh --go` | 准备嵌入资源，追加 Go 构建、vet、测试和 lint，缺少必要工具时失败。 |
 | Go 独立验证 | `bash scripts/verify.sh --go-only --install` | 仅安装 Web 和共享类型所需依赖，执行契约类型检查、Web 构建与测试、Go 二进制构建、vet、原生测试、lint 和 Go 浏览器回归。 |
 | Go HTTP 兼容回放 | `bash scripts/go-parity-all.sh --replay` | 使用 Go 新建合成库，逐项与已审查的 Node 响应摘要比较。独立执行，不启动 Node 后端。 |
@@ -149,7 +149,7 @@ Go 查询和互操作测试在各自的临时目录应用内嵌迁移，自动�
 pnpm --filter web e2e:go
 ```
 
-`--go` 默认使用 Node 驱动浏览器。要覆盖 Go 浏览器场景，可以单独运行上述命令，或直接使用 `--go-only`。Go 镜像仅作候选验证，切换及回滚见[部署指南](docs/DEPLOYMENT.md#go-版)。
+`--go` 默认使用 Node 驱动浏览器。要覆盖 Go 浏览器场景，可以单独运行上述命令，或直接使用 `--go-only`。正式镜像使用 [Go Dockerfile](deploy/Dockerfile.go)，切换及回滚见[部署指南](docs/DEPLOYMENT.md#升级与回滚)。
 
 ## 约定
 

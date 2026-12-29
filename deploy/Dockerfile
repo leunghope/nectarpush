@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# NectarPush —— 多阶段构建：deps+build（API + Web SPA）→ 精简运行时
+# Node rollback build. Releases use deploy/Dockerfile.go.
 # 构建上下文为仓库根目录：docker build -f deploy/Dockerfile .
 #
 # Q-01：镜像必须同时包含 API dist 与已构建的 Web dist。API 进程通过

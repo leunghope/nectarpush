@@ -6,19 +6,19 @@ Self-hosted notifications with a web console, a push API and webhook triggers.
 
 [![CI](https://github.com/leunghope/nectarpush/actions/workflows/ci.yml/badge.svg)](https://github.com/leunghope/nectarpush/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Node](https://img.shields.io/badge/node-22-339933.svg)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8.svg)
 
 ![NectarPush 工作台](assets/workbench.png)
 
 ## 从这里开始
 
-首次安装建议使用发布镜像。仓库同时提供 Go 候选版，两个 Compose 入口用途不同。已有实例请先完成[备份与恢复准备](docs/DEPLOYMENT.md#备份与恢复)，在独立副本验证升级。
+从 **v0.3.0** 起，正式镜像使用 Go 后端，单个进程提供工作台和 API。已有 Node 实例升级前请先[备份数据](docs/DEPLOYMENT.md#备份与恢复)，保留原密钥和镜像版本。`latest` 已切换到 Go，需要继续使用 Node 时请固定 `0.2.1`。
 
 | 想完成的任务 | 入口 |
 | --- | --- |
-| 安装发布版 | [单容器运行](docs/DEPLOYMENT.md#单容器运行发布版) · [Node Compose](docs/DEPLOYMENT.md#compose-部署) |
+| 安装 Go 发布版 | [单容器运行](docs/DEPLOYMENT.md#单容器运行发布版) · [默认 Compose](docs/DEPLOYMENT.md#compose-部署) |
 | 配置域名、升级或恢复服务 | [反向代理](docs/DEPLOYMENT.md#反向代理与登录回调) · [升级与回滚](docs/DEPLOYMENT.md#升级与回滚) |
-| 试用 Go 候选版 | [源码构建](CONTRIBUTING.md#本地运行-go) · [Go 镜像](docs/DEPLOYMENT.md#go-版) |
+| 从源码构建或回退 | [本地运行 Go](CONTRIBUTING.md#本地运行-go) · [构建镜像](docs/DEPLOYMENT.md#go-版) · [Node 回滚](docs/DEPLOYMENT.md#升级与回滚) |
 | 从脚本推送并核对每个目标的结果 | [提交推送](docs/API.md#22-提交一次推送) · [判断结果](docs/API.md#23-判断最终结果) · [示例](docs/api-examples/) |
 | 查看字段、类型和返回结构 | [OpenAPI 契约](docs/openapi.yaml) |
 | 搭建开发环境、添加通道、提交修改 | [贡献指南](CONTRIBUTING.md) |

@@ -1,7 +1,7 @@
 services:
   nectarpush:
-    # Go 源码构建入口。运行配置与独立的 Node 发布入口由 test_compose.py 比对。
-    image: nectarpush-go:local
+    # Use a separate local tag when building from source.
+    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_VERSION:-0.3.0}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.go

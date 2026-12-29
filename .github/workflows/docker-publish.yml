@@ -34,6 +34,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check native runner and release version
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          fi
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
@@ -49,7 +58,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: deploy/Dockerfile
+          file: deploy/Dockerfile.go
           platforms: ${{ matrix.platform }}
           build-args: |
             APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -59,13 +68,14 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,scope=${{ matrix.platform }},mode=max
+          cache-from: type=gha,scope=go-${{ matrix.arch }}
+          cache-to: type=gha,scope=go-${{ matrix.arch }},mode=max
 
       - name: Save digest
         run: |
           mkdir -p /tmp/digests
           digest='${{ steps.build.outputs.digest }}'
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
@@ -124,6 +134,7 @@ jobs:
           for f in /tmp/digests/*; do
             sources+=("${image}@sha256:$(basename "$f")")
           done
+          test "${#sources[@]}" -eq 2
           echo "sources: ${sources[*]}"
           docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
 

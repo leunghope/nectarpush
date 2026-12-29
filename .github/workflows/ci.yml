@@ -47,7 +47,7 @@ jobs:
         run: printf '[]' | node scripts/verify-worktree.mjs after
 
   docker:
-    name: Docker image build
+    name: Node rollback image and Compose compatibility
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,10 +58,7 @@ jobs:
       - name: Build single-port image
         run: docker build -f deploy/Dockerfile -t nectarpush:ci .
 
-  # Go 后端（apps/api-go）的独立检查：与 Node 门禁并行，互不阻塞。
-  # 这不是发布门禁——镜像仍由 docker-publish.yml 用 Node 版 deploy/Dockerfile 构建；
-  # 把 Go 版设为发布镜像需要单独决策（见 docs/DEPLOYMENT.md §10）。
-  # Only the verify job builds the Node backend for interoperability checks.
+  # The release backend must build and run without the Node backend.
   api-go:
     name: Go backend (build + vet + test + lint + e2e)
     env:
@@ -140,7 +137,7 @@ jobs:
         if: always()
         run: printf '[]' | node scripts/verify-worktree.mjs after
 
-  # Validate the candidate on native runners without pushing an image or tag.
+  # Validate the release Dockerfile on both native architectures without publishing.
   go-image:
     name: Go image (${{ matrix.arch }})
     permissions:

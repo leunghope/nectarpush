@@ -9,6 +9,8 @@ import unittest
 
 
 DEPLOY = Path(__file__).resolve().parent
+IMAGE = "ghcr.io/leunghope/nectarpush:"
+VERSION = json.loads((DEPLOY.parent / "package.json").read_text())["version"]
 
 
 class ComposeTest(unittest.TestCase):
@@ -45,14 +47,13 @@ class ComposeTest(unittest.TestCase):
                         PORT="3100", DATABASE_URL="file:/data/example.db",
                         ENCRYPTION_KEY=secrets.token_hex(32), COOKIE_SECURE="true",
                         TRUST_PROXY="true", TZ="UTC", APP_VERSION="1.2.3",
-                        GIT_COMMIT="example", NECTARPUSH_VERSION="1.2.3",
+                        GIT_COMMIT="example", NECTARPUSH_VERSION="1.2.3", NECTARPUSH_NODE_VERSION="0.2.0",
                         PUBLIC_BASE_URL="https://example.com", CORS_ORIGINS="https://example.com",
                     )
                 go = self.render("docker-compose.yml", env)
                 node = self.render("docker-compose.node.yml", env)
-                self.assertEqual(go.pop("image"), "nectarpush-go:local")
-                self.assertEqual(node.pop("image"), "ghcr.io/leunghope/nectarpush:" +
-                                 env.get("NECTARPUSH_VERSION", "latest"))
+                self.assertEqual(go.pop("image"), IMAGE + env.get("NECTARPUSH_VERSION", VERSION))
+                self.assertEqual(node.pop("image"), IMAGE + env.get("NECTARPUSH_NODE_VERSION", "0.2.1"))
                 self.assertNotIn("build", node.keys())
                 build = go.pop("build")
                 self.assertEqual(build["dockerfile"], "deploy/Dockerfile.go")
@@ -63,6 +64,10 @@ class ComposeTest(unittest.TestCase):
                 self.assertTrue(go["environment"]["SESSION_SECRET"] == env["SESSION_SECRET"])
                 self.assertEqual(go["ports"][0]["published"], env.get("PORT", "3000"))
                 self.assertEqual(go["volumes"][0]["target"], "/data")
+
+    def test_node_rollback_ignores_latest(self) -> None:
+        env = {"SESSION_SECRET": secrets.token_hex(32), "NECTARPUSH_VERSION": "latest"}
+        self.assertEqual(self.render("docker-compose.node.yml", env)["image"], IMAGE + "0.2.1")
 
 
 if __name__ == "__main__":

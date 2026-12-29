@@ -6,17 +6,17 @@
 | --- | --- | --- |
 | 空实例 | [首次准备](#首次准备) → [启动](#启动与检查) → [初次登录](#初次登录) | 数据目录已有内容、端口已占用或密钥未妥善保存 |
 | 已有实例 | [备份与恢复](#备份与恢复) → [升级与回滚](#升级与回滚) → [运行监控](#运行监控) | 备份无法验证、原密钥丢失或迁移报错 |
-| 评估 Go | [构建候选镜像](#go-版) → 在独立副本[启动](#compose-部署) → [核对数据与回退条件](#升级与回滚) | 测试实例与原服务共用挂载、名称或外发目标 |
+| 从 Node 切换至 Go | [备份与恢复](#备份与恢复) → 在独立副本验证 → [升级与回滚](#升级与回滚) | 原实例仍在写入、密钥或迁移记录不匹配 |
 
 ## 运行方式
 
 | 目标 | 镜像和构建来源 | 如何启动 |
 | --- | --- | --- |
-| 使用发布版 | [Node Compose](../deploy/docker-compose.node.yml) | 从 GHCR 拉取发布镜像，不含构建目标 |
-| 从源码构建 Node | [Node Dockerfile](../deploy/Dockerfile) | 使用独立本地标签，不覆盖发布镜像或 Go 标签 |
-| 验证候选 Go 版 | [默认 Compose](../deploy/docker-compose.yml) | 使用 [Go Dockerfile](../deploy/Dockerfile.go) 构建 `nectarpush-go:local` |
+| 使用 Go 发布版 | [默认 Compose](../deploy/docker-compose.yml) | 默认拉取 GHCR 的 `0.3.0`，可用 `NECTARPUSH_VERSION` 指定 Go 标签 |
+| 从源码构建 Go | [Go Dockerfile](../deploy/Dockerfile.go) | 使用独立本地标签，见[Go 版](#go-版) |
+| 回滚至 Node | [Node Compose](../deploy/docker-compose.node.yml) | 默认固定 `0.2.1`，按需设置 `NECTARPUSH_NODE_VERSION`。本地重建旧后端可使用 [Node Dockerfile](../deploy/Dockerfile) |
 
-两份 Compose 文件可分别使用，端口、环境变量、容器名与挂载约定相同。两种模式不能同时运行在同一数据目录。发布流程仍构建 Node。
+从 v0.3.0 起，`latest` 跟随 Go。两个入口使用相同容器名、端口和挂载。旧部署若继续使用历史 Compose 文件，请检查其镜像标签。保留 Node 时必须固定旧版本，避免自动拉取 `latest` 触发意外切换。
 
 ### 数据与配置
 
@@ -55,13 +55,13 @@ cd deploy && (
 
 ### 单容器运行发布版
 
-在 `deploy/` 下运行。此例仅绑定本机回环地址。示例标签为 `0.2.1`，升级时替换为已确认可用的版本。
+在 `deploy/` 下运行。此例仅绑定本机回环地址。示例标签为 `0.3.0`，升级时替换为已确认可用的版本。
 
 ```bash
 docker run -d --name nectarpush \
   -p 127.0.0.1:3000:3000 \
   -v "$PWD/data:/data" --env-file .env \
-  ghcr.io/leunghope/nectarpush:0.2.1
+  ghcr.io/leunghope/nectarpush:0.3.0
 ```
 
 直接运行时 `--env-file` 将文件内容传入容器。如果在文件中自定义了 `PORT`，端口映射的容器端也要使用该值。
@@ -70,22 +70,22 @@ docker run -d --name nectarpush \
 
 在 `deploy/` 下选择一条路径。当前 Compose 映射默认对宿主机所有接口开放。只供本机或同机反代访问时，将本地配置的端口映射限制到 `127.0.0.1:3000:3000`。首次改密完成前限制外部访问。
 
-**使用 Node 发布版**时设置 `NECTARPUSH_VERSION`，生产实例固定已验证的版本。后续 `ps`、`logs`、`down` 和回滚命令使用同一 `-f` 参数。
+**启动 Go 正式版**。生产实例固定已发布的 Go 版本。旧配置中的 `NECTARPUSH_VERSION` 会覆盖默认标签，切换前先核对实际镜像名。以下命令只拉取和使用发布镜像。
 
 ```bash
-docker compose -f docker-compose.node.yml config --quiet
-docker compose -f docker-compose.node.yml pull
-docker compose -f docker-compose.node.yml up -d --no-build
+docker compose config --quiet &&
+  docker compose config --images &&
+  docker compose pull &&
+  docker compose up -d --no-build
 ```
 
-**本地构建 Go** 时使用源码仓库和独立数据目录。以下命令使用候选配置，默认容器名和端口与发布版相同。要并行验证，必须先隔离容器名、端口和挂载，仅修改 Compose 项目名不足以消除冲突。
+**本地构建 Go**。使用独立标签，避免把本机构建结果写到发布标签上。仅在空闲的测试环境执行，隔离容器名、端口、数据挂载和外发目标。已有实例请先看[升级与回滚](#升级与回滚)。
 
 ```bash
-docker compose -f docker-compose.yml config --quiet &&
-  docker compose -f docker-compose.yml up -d --build
+NECTARPUSH_VERSION=local-go docker compose up -d --build --pull never
 ```
 
-已有经核对的本地 Go 镜像时用 `up -d --no-build`。需要本地构建 Node 时，从仓库根目录运行 `docker build -f deploy/Dockerfile -t nectarpush-node:local .`。切换后端前按[升级与回滚](#升级与回滚)停止原服务，避免同时写库。
+从源码单独构建镜像的方式见 [Go 版](#go-版)。使用本地标签时，后续 Compose 命令也要使用相同的版本变量。
 
 ### 初次登录
 
@@ -187,10 +187,22 @@ NP_CONTAINER='' NP_IMAGE="${HELPER_IMAGE:?}" ./deploy/restore.sh "$ARCHIVE" -v "
 | 时点 | 操作和判断依据 |
 | --- | --- |
 | 切换前 | 暂停上游写入，等待在途投递完成。记录原镜像、挂载、版本、消息和通道数量，备份数据库并核实原密钥可用。 |
-| 升级 | 在 `deploy/` 选定新镜像。拉取发布版时按[Compose 部署](#compose-部署)显式选用 Node 配置。Node 入口执行 Prisma 迁移，Go 使用内嵌 SQL。 |
+| 升级 | 停止旧实例，再按[Compose 部署](#compose-部署)启动 Go。Go 使用内嵌 SQL 及兼容的 `_prisma_migrations` 记账，复用原密钥和数据目录。 |
 | 验证 | 检查容器健康、`/api/health`、`/api/version`、工作台登录、消息与通道数量及原有凭据可用性。迁移报错、无法登录或数据异常时停止放量。 |
 | 仅回退镜像 | 确认旧版兼容当前库后，在 `deploy/` 按当前配置停止服务，再用上一版本对应的 Compose 文件与 `up -d --no-build` 启动。按上行重新验证，再恢复流量。 |
 | 数据不兼容或兼容性不明 | 暂停写入并保留故障现场及当前备份。先用升级前备份在独立目录验证旧版。核对升级后新增数据和恢复损失，确认后再切换目录。 |
+
+**从 Node 升级**。在原配置目录先停写、停机并执行离线备份。保留原 Compose 项目名、数据挂载、密钥及镜像版本。若原实例使用 `docker-compose.node.yml`，可先执行 `docker compose -f docker-compose.node.yml stop`。更新后的默认文件使用 Go，按上文启动。不要用空目录替代原数据卷。
+
+**回退至 Node**。已验证的 0.1.1、0.2.0、0.2.1 在相同库结构及密钥下可停机后同卷回切。0.1.0 必须从升级前快照恢复。快照不包含升级后新增消息或投递状态，先保存当前库，再核对 UUID 和接收记录，避免误重发。下例仅用于旧版为 0.2.1 且已确认库结构兼容的场景。
+
+```bash
+docker compose stop &&
+  NECTARPUSH_NODE_VERSION=0.2.1 docker compose -f docker-compose.node.yml pull &&
+  NECTARPUSH_NODE_VERSION=0.2.1 docker compose -f docker-compose.node.yml up -d --no-build
+```
+
+回退后按[初次登录](#初次登录)核对健康状态、原账户登录、历史消息及通道。旧实例仍应使用原密码。后续运维命令继续指定 `-f docker-compose.node.yml`。
 
 单容器部署需用原启动参数、密钥和挂载重建目标版本容器。裸机部署应停进程，切换匹配的程序及静态资源，按同样的数据库兼容性与验收步骤处理。不要对已有数据重复执行首次密钥生成步骤。
 
@@ -219,20 +231,20 @@ NP_CONTAINER='' NP_IMAGE="${HELPER_IMAGE:?}" ./deploy/restore.sh "$ARCHIVE" -v "
 
 | 范围 | 已知验证边界 |
 | --- | --- |
-| `email` | Go 候选版通过 465 隐式 TLS 向外部 SMTP 服务投递，用户确认收件箱收到同步推送。其他传输模式需另验。 |
-| `telegram` | 历史实收已确认。部署前检查机器人仍在目标会话中且有发言权限。 |
-| `discord`、`ding`、`lark`、`bark` | Go 候选版的通道测试和同步推送均获平台接受。用户确认四个目标均收到带标记的同步推送。 |
-| `webhook` | 用户曾确认实发成功，Go 候选版仍需用受控 HTTPS 接收端实测。 |
+| `email` | Go 后端通过 465 隐式 TLS 向外部 SMTP 服务投递，用户确认收件箱收到同步推送。其他传输模式需另验。 |
+| `telegram` | 历史实收已确认。最近一次 Go 复验中机器人已离开目标会话，尚未确认实收。部署前先核对成员身份与发言权限。 |
+| `discord`、`ding`、`lark`、`bark` | Go 后端的通道测试和同步推送均获平台接受。用户确认四个目标均收到带标记的同步推送。 |
+| `webhook` | 用户曾确认实发成功，Go 后端仍需用受控 HTTPS 接收端实测。 |
 | `none`、`group`、`client` | 分别验证本地处理、子通道分发和 WebSocket 自动化收帧。桌面客户端界面仍待实测。 |
 | `test`、`corp_app`、`corp`、`lark_app`、`one_bot` | 有模拟请求或自动化验证，真实凭据到达待核实。 |
 | `tencent_alarm` | 仅占位，不能用于生产发送。 |
 
 ## Go 版
 
-Go 候选镜像可从仓库根目录构建。构建需要根清单、pnpm 工作区配置与锁文件、`apps/web`、`packages/shared`、`apps/api-go`、[Go Dockerfile](../deploy/Dockerfile.go) 及其[构建过滤规则](../deploy/Dockerfile.go.dockerignore)。前端构建阶段使用 Node.js 和 pnpm。只验证 Go 时使用 [Go Compose](../deploy/docker-compose.yml) 即可，无需检出 `apps/api` 或 Node Compose。已有部署请保留原配置和镜像用于回滚。
+Go 正式镜像可从仓库根目录构建。构建需要根清单、pnpm 工作区配置与锁文件、`apps/web`、`packages/shared`、`apps/api-go`、[Go Dockerfile](../deploy/Dockerfile.go) 及其[构建过滤规则](../deploy/Dockerfile.go.dockerignore)。前端构建阶段使用 Node.js 和 pnpm。只验证 Go 时使用 [Go Compose](../deploy/docker-compose.yml) 即可，无需检出 `apps/api` 或 Node Compose。已有部署请保留原配置和镜像用于回滚。
 
 ```bash
-docker build -f deploy/Dockerfile.go -t nectarpush-go:local .
+docker build -f deploy/Dockerfile.go -t ghcr.io/leunghope/nectarpush:local-go .
 ```
 
 Go 镜像与 `make -C apps/api-go build` 将根 [package.json](../package.json) 的版本编入二进制。镜像构建可显式传入 `--build-arg APP_VERSION=版本号` 和 `--build-arg GIT_COMMIT=提交号`。启动后检查 `/api/version`，版本依次取 `APP_VERSION`、`npm_package_version` 和内置值。未提供提交号时 `commit` 为 `null`。直接执行 `go build` 保留兼容回退值，不能用于核对发行版本。不要将凭据传入构建参数。
@@ -241,9 +253,9 @@ Go 镜像与 `make -C apps/api-go build` 将根 [package.json](../package.json) 
 
 ```bash
 docker run --rm -i --network none --tmpfs /data --entrypoint /bin/sh \
-  nectarpush-go:local -s < deploy/test_go_image.sh
+  ghcr.io/leunghope/nectarpush:local-go -s < deploy/test_go_image.sh
 ```
 
-运行前确认 Compose 的 `image` 指向刚构建的镜像，按上文[升级与回滚](#升级与回滚)切换。两端使用同一 SQLite 结构及 `_prisma_migrations` 记账。切回 Node 时恢复发布镜像名和已验证的版本，保留数据挂载与密钥。历史切换成功不保证将来所有迁移都可逆。
+若使用上述本地镜像，在 `deploy/` 执行 `NECTARPUSH_VERSION=local-go docker compose up -d --no-build --pull never`，按上文[升级与回滚](#升级与回滚)切换。两端使用同一 SQLite 结构及 `_prisma_migrations` 记账。切回 Node 时恢复发布镜像名和已验证的版本，保留数据挂载与密钥。历史切换成功不保证将来所有迁移都可逆。
 
-裸机编译见[贡献指南](../CONTRIBUTING.md)。`np migrate` 只执行迁移，`np` 会在启动时迁移并初始化。候选镜像与 `make build` 都在编译时生成内嵌资源元数据，用于返回 `ETag` 和 `Last-Modified`。直接执行 `go build` 不会自动准备页面和这些元数据。
+裸机编译见[贡献指南](../CONTRIBUTING.md)。`np migrate` 只执行迁移，`np` 会在启动时迁移并初始化。Go 镜像与 `make build` 都在编译时生成内嵌资源元数据，用于返回 `ETag` 和 `Last-Modified`。直接执行 `go build` 不会自动准备页面和这些元数据。

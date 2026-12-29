@@ -1,6 +1,7 @@
 services:
   nectarpush:
-    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_VERSION:-latest}
+    # Never inherit the Go tag (including latest) during rollback.
+    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_NODE_VERSION:-0.2.1}
     container_name: nectarpush
     ports:
       - "${PORT:-3000}:3000"

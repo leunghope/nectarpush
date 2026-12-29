@@ -2,6 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-29
+
+### 变更
+
+- 正式后端切换至 Go。Linux amd64 和 arm64 镜像将工作台及迁移 SQL 内嵌到 `np`，启动时自动迁移并提供 HTTP、SSE 和 WebSocket 服务。前端构建仍使用 Node.js 和 pnpm。
+- 默认 Compose 使用 `ghcr.io/leunghope/nectarpush:0.3.0`。`latest` 跟随 Go，Node 回滚入口默认固定 `0.2.1`，可通过 `NECTARPUSH_NODE_VERSION` 指定历史 Node 标签。
+- 开发命令 `pnpm api` 启动 Go，原 NestJS 开发入口改为 `pnpm api:node`。两端继续共用同一份 OpenAPI 契约。
+
+### 升级注意事项
+
+- **升级前先停写并备份**。确认原 SQLite 挂载位置和密钥可用，禁止两个后端同时写入。旧版 `0.1.0` 回退需恢复升级前快照，快照之后的增量需单独核对。详见[升级与回滚](docs/DEPLOYMENT.md#升级与回滚)。
+- 2 小时和 24 小时稳定性测试延期。Telegram 实际送达需在机器人有发言权限的目标会话复验。
+
 ## [0.2.1] - 2026-11-24
 
 > 没有新功能、没有接口变化、没有数据迁移：本次只改镜像构建方式，功能与 0.2.0 完全一致，0.2.0 的数据卷可直接沿用。
