@@ -10,8 +10,6 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyCors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import { AppModule } from './app.module';
-import { EnvelopeInterceptor } from './common/envelope.interceptor';
-import { UnifiedExceptionFilter } from './common/exception.filter';
 import { PrismaService } from './prisma/prisma.service';
 import { attachWsServer } from './realtime/ws-server';
 import { sseHeartbeat } from './realtime/sse-hub';

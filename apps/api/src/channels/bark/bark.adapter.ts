@@ -1,4 +1,4 @@
-import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, AdapterCtx, Capabilities, ConfigField } from '../adapter.interface';
+import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, Capabilities, ConfigField } from '../adapter.interface';
 import { caps, field, validateFields, withLatency } from '../adapter.base';
 
 /** Bark (iOS push) — GET style via URL, sends through device key. */

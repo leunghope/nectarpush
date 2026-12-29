@@ -1,11 +1,10 @@
 services:
   nectarpush:
-    # 想直接拉取预构建镜像（不本地构建）：docker compose pull && docker compose up -d --no-build
-    # 想固定版本：在 .env 里设 NECTARPUSH_VERSION=0.2.1
-    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_VERSION:-latest}
+    # Go 源码构建入口。运行配置与独立的 Node 发布入口由 test_compose.py 比对。
+    image: nectarpush-go:local
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      dockerfile: deploy/Dockerfile.go
       args:
         APP_VERSION: ${APP_VERSION:-}
         GIT_COMMIT: ${GIT_COMMIT:-}
@@ -22,6 +21,5 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
-      # 数据落在宿主机目录，Docker Desktop 重置/升级不会丢库；目录已在 .gitignore。
       - ./data:/data
     restart: unless-stopped

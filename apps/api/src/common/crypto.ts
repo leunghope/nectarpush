@@ -96,15 +96,6 @@ export function verifySession(
   return Number.isInteger(userId) ? { userId, exp: Number(exp) } : null;
 }
 
-/** Random human-friendly password (letters+digits, no lookalikes). */
-export function randomPassword(length = 12): string {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const bytes = randomBytes(length);
-  let out = '';
-  for (let i = 0; i < length; i++) out += alphabet[bytes[i] % alphabet.length];
-  return out;
-}
-
 function sessionSig(core: string): string {
   return createHmac(
     'sha256',

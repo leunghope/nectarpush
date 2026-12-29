@@ -126,23 +126,7 @@ export class UsersService {
     if (row.role === 'root') throw new ApiError('FORBIDDEN', '不能删除 root 用户');
     this.assertLowerRole(actorRole, row.role);
     // Soft delete + anonymization (D-UX-05).
-    await this.prisma.user.update({
-      where: { id },
-      data: {
-        username: `deleted_${row.id}`,
-        email: null,
-        passwordHash: null,
-        accessToken: null,
-        displayName: `已注销用户${row.id}`,
-        status: 'disabled',
-        deletedAt: new Date(),
-      },
-    });
-    // D-03：软删不走 FK 级联，显式清空 OAuth 绑定，释放身份供他人绑定。
-    await this.prisma.oAuthBinding.deleteMany({ where: { userId: id } });
-    await this.prisma.channel.deleteMany({ where: { ownerId: id } });
-    await this.prisma.webhook.deleteMany({ where: { ownerId: id } });
-    return { deleted: id };
+    return this.prisma.softDeleteAccount(row.id);
   }
 
   /** POST /api/users/:id/restore — undo a soft delete (D-06). */

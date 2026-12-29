@@ -9,6 +9,7 @@ import { DiscordAdapter } from '../src/channels/discord/discord.adapter';
 import { GroupAdapter } from '../src/channels/group/group.adapter';
 import { EmailAdapter } from '../src/channels/email/email.adapter';
 import { ClientAdapter } from '../src/channels/client/client.adapter';
+import { getAdapter, listAdapters } from '../src/channels/registry';
 
 interface FetchMock {
   calls: Array<{ url: string; init: RequestInit }>;
@@ -53,6 +54,48 @@ async function send(adapter: ChannelAdapter, config: Record<string, string>): Pr
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('registered channels', () => {
+  it('resolves each descriptor uniquely and rejects omitted required fields', () => {
+    for (const adapter of listAdapters()) {
+      expect(getAdapter(adapter.type)).toBe(adapter);
+      const errors = adapter.validateConfig({}).errors;
+      for (const field of adapter.configSchema.filter((f) => f.required)) {
+        expect(errors[field.key], adapter.type + '.' + field.key).toBeTruthy();
+      }
+    }
+  });
+
+  it('keeps the draft unavailable and the hidden store-only channel offline', async () => {
+    const m = mockFetch();
+    const draft = getAdapter('tencent_alarm')!;
+    expect(draft.status).toBe('draft');
+    expect((await draft.send({}, { title: 'test' }, CTX)).success).toBe(false);
+    const none = getAdapter('none')!;
+    expect(none.hidden).toBe(true);
+    expect((await none.send({}, { title: 'test' }, CTX)).success).toBe(true);
+    expect(m.calls).toHaveLength(0);
+  });
+
+  const rejected: Array<[string, Record<string, string>, number, unknown]> = [
+    ['telegram', { secret: 'mock', account_id: '1' }, 200, { ok: false }],
+    ['telegram', { secret: 'mock', account_id: '1' }, 500, { ok: true }],
+    ['discord', { url: 'https://example.com/hook' }, 429, {}],
+    ['lark', { url: 'https://example.com/hook' }, 200, { StatusCode: 1 }],
+    ['bark', { secret: 'mock' }, 200, { code: 400 }],
+    ['webhook', { url: 'https://example.com/hook' }, 503, {}],
+  ];
+  for (const [type, config, status, body] of rejected) {
+    it(`reports ${type} refusal at HTTP ${status} and preserves the upstream reply`, async () => {
+      const m = mockFetch();
+      m.respond(status, body);
+      const result = await send(getAdapter(type)!, config);
+      expect(m.calls).toHaveLength(1);
+      expect(result.success).toBe(false);
+      expect(result.raw).toBe(JSON.stringify(body));
+    });
+  }
 });
 
 describe('ding adapter', () => {
@@ -169,11 +212,11 @@ describe('discord adapter', () => {
   it('posts a single content field capped at 2000 chars', async () => {
     const m = mockFetch();
     m.respond(204, {});
-    const res = await send(new DiscordAdapter(), { url: 'https://discord.com/api/webhooks/1/abc' });
+    const res = await new DiscordAdapter().send({ url: 'https://example.com/hook' }, { content: '字'.repeat(2001) });
     expect(res.success).toBe(true);
     const body = JSON.parse(String(m.calls[0].init.body));
     expect(Object.keys(body)).toEqual(['content']);
-    expect(body.content.length).toBeLessThanOrEqual(2000);
+    expect(body.content).toBe('字'.repeat(2000));
   });
 });
 

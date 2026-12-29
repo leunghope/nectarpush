@@ -9,7 +9,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "gen": "openapi-typescript ../../docs/openapi.yaml -o src/schema.d.ts"
+    "gen": "openapi-typescript ../../docs/openapi.yaml -o src/schema.d.ts",
+    "gen:check": "bash -o pipefail -c 'openapi-typescript ../../docs/openapi.yaml | cmp - src/schema.d.ts'"
   },
   "dependencies": {
     "openapi-fetch": "^0.14.0"

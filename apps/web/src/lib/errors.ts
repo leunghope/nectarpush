@@ -6,7 +6,3 @@ export function errMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return '操作失败，请稍后重试';
 }
-
-export function errCode(err: unknown): string | undefined {
-  return err instanceof ApiError ? err.code : undefined;
-}

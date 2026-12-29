@@ -1,5 +1,5 @@
-import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, Capabilities, ConfigField } from '../adapter.interface';
-import { caps, field } from '../adapter.base';
+import { ChannelAdapter, ChannelConfig, SendResult, Capabilities, ConfigField } from '../adapter.interface';
+import { caps } from '../adapter.base';
 
 /** None channel — persists the message, never sends anywhere. */
 export class NoneAdapter implements ChannelAdapter {

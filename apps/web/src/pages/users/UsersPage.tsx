@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
+import { ACCOUNT_REMOVAL_NOTICE } from '@/lib/account';
 import { errMessage } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
 import { useDebouncedValue, useDocumentTitle } from '@/hooks/misc';
@@ -53,7 +54,7 @@ export function UsersPage() {
   async function remove(u: User) {
     const ok = await confirm({
       title: '删除用户',
-      message: `确定删除用户「${u.username}」吗？删除后该用户将进入已注销状态，可由管理员恢复。`,
+      message: `确定删除用户「${u.username}」吗？${ACCOUNT_REMOVAL_NOTICE}`,
       confirmText: '确认删除',
       cancelText: '取消',
       danger: true,
@@ -71,7 +72,7 @@ export function UsersPage() {
   async function restore(u: User) {
     try {
       await call(api.POST('/api/users/{id}/restore', { params: { path: { id: u.id } }, body: {} }));
-      toast.success('用户已恢复');
+      toast.success('用户已恢复，请重置密码。原通道、Webhook 和第三方绑定无法恢复。');
       refresh();
     } catch (err) {
       toast.error(errMessage(err));
@@ -150,10 +151,7 @@ export function UsersPage() {
                       <td style={{ textAlign: 'right' }}>
                         <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
                           {u.deleted_at ? (
-                            <>
-                              <Link className="table-link" to={`/users/${u.id}/edit`}>查看</Link>
-                              <button className="btn btn-sm btn-ghost" onClick={() => restore(u)}>恢复</button>
-                            </>
+                            <button className="btn btn-sm btn-ghost" onClick={() => restore(u)}>恢复</button>
                           ) : (
                             <>
                               <Link className="table-link" to={`/users/${u.id}/edit`}>编辑</Link>

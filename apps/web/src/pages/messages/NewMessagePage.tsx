@@ -1,12 +1,12 @@
+import { useSendMessage } from '@/hooks/sendMessage';
+import { useBriefChannels } from '@/hooks/channels';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, call } from '@/api/client';
+import { api } from '@/api/client';
 import { renderContent } from '@/lib/markdown';
 import { errMessage } from '@/lib/errors';
 import { useDocumentTitle } from '@/hooks/misc';
-import { toast } from '@/stores/ui';
-import type { Channel, ChannelListData, RenderMode, SendResultData } from '@nectarpush/shared';
+import type { Channel, RenderMode } from '@nectarpush/shared';
 import { PageHead, Alert } from '@/components/ui/Feedback';
 import { Field } from '@/components/ui/Field';
 import { Icon } from '@/components/ui/Icon';
@@ -18,12 +18,9 @@ import { Icon } from '@/components/ui/Icon';
 export function NewMessagePage() {
   useDocumentTitle('新建消息');
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const deliver = useSendMessage();
 
-  const channelsQ = useQuery({
-    queryKey: ['channels', 'all'],
-    queryFn: () => call<ChannelListData>(api.GET('/api/channels', { params: { query: { brief: true } } })),
-  });
+  const channelsQ = useBriefChannels();
   const channels: Channel[] = channelsQ.data?.items ?? [];
 
   const [title, setTitle] = useState('');
@@ -53,14 +50,12 @@ export function NewMessagePage() {
     }
     setBusy(true);
     try {
-      const data = await call<SendResultData>(api.POST('/api/messages', {
+      const saved = await deliver(api.POST('/api/messages', {
         body: { channel, title: title || undefined, content: content || undefined, to: to || undefined, render_mode: format, async: false },
       }));
-      toast.success('消息已发送');
-      qc.invalidateQueries({ queryKey: ['messages'] });
-      qc.invalidateQueries({ queryKey: ['message', data.uuid] });
-      navigate('/messages');
+      if (saved) navigate('/messages');
     } catch (err) {
+      setFullPreview(false);
       setError(errMessage(err));
     } finally {
       setBusy(false);

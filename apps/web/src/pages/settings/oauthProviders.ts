@@ -29,7 +29,6 @@ export interface ProviderDraft {
   map_email: string;
 }
 
-export type ProviderKind = 'github' | 'custom';
 
 export interface ProviderIssue {
   index: number;

@@ -1,0 +1,102 @@
+# update group — T3.10 (update module): GET /api/update/check.
+#
+# The route is `GET /api/update/check` (operationId checkUpdate), NOT
+# /api/update — GET /api/update is an unknown route and answers 404 on both
+# sides. It is @Roles('root') and takes an optional `force` query parameter.
+#
+# The upstream is taken from UPDATE_CHECK_URL, so this file is meant to be run
+# TWICE against the same fixture db, once per branch, with the environment
+# exported in front of the harness (the harness passes its environment through
+# to both backends):
+#
+#   # (a) success branch — a local fixture server stands in for GitHub
+#   python3 /tmp/np-fixture-server.py &            # listens on 127.0.0.1:3399
+#   NP_PARITY_NODE_PORT=3244 NP_PARITY_GO_PORT=3344 \
+#   APP_VERSION=1.2.3 UPDATE_CHECK_URL=http://127.0.0.1:3399/release.json \
+#     bash scripts/go-http-parity.sh /tmp/np-update.db update
+#
+#   # (b) failure branch — nothing listens on port 9 (discard), so the request
+#   #     fails at connect time on BOTH sides; no packet leaves the machine.
+#   NP_PARITY_NODE_PORT=3244 NP_PARITY_GO_PORT=3344 \
+#   APP_VERSION=1.2.3 UPDATE_CHECK_URL=http://127.0.0.1:9/latest.json \
+#     bash scripts/go-http-parity.sh /tmp/np-update.db update
+#
+#   # (c) 404 branch — the fixture's /missing path, no tags fallback because a
+#   #     custom UPDATE_CHECK_URL disables it on both sides.
+#   NP_PARITY_NODE_PORT=3244 NP_PARITY_GO_PORT=3344 \
+#   APP_VERSION=1.2.3 UPDATE_CHECK_URL=http://127.0.0.1:3399/missing \
+#     bash scripts/go-http-parity.sh /tmp/np-update.db update
+#
+# FIXTURE DB (/tmp/np-update.db) is a fresh `seed-db.sh` database with
+# root.mustChangePassword = 0 (the seeded root answers 403
+# PASSWORD_CHANGE_REQUIRED otherwise) plus an admin user powering the 403 case.
+# The options/update modules never write rows, so the db stays clean.
+#
+# The fixture server serves (see docs/qa-evidence/go-migration/
+# t3.9-t3.10-run.txt §7):
+#   /release.json  {"tag_name":"v1.2.10","name":"1.2.10 稳定性更新",
+#                   "html_url":"https://github.com/leunghope/nectarpush/releases/tag/v1.2.10",
+#                   "published_at":"2026-01-02T03:04:05Z"}
+#   /tags.json     [{"name":"v2.0.0"},{"name":"v1.9.0"}]
+#   /error500      500 "boom"
+#   /garbage.json  200 "not json at all"
+#   anything else  404
+#
+# `checked_at` is the only value the server generates per response, so it is
+# masked; `published_at` is asserted verbatim (it is passed through from the
+# upstream document, NOT re-serialized — the cross-language check).
+#
+# KNOWN DEVIATIONS, deliberately NOT expressed as active cases. The Go route
+# is a strict-server binding of `force` to *bool with strconv.ParseBool, while
+# Node compares the raw string with "true"/"1":
+#   * `?force=2` and `?force=yes` — Node treats them as false (200), Go answers
+#     400 VALIDATION_FAILED "请求参数校验失败" before the handler runs.
+#   * `?force=` (present but empty) — Node treats it as false (200), Go's
+#     ParseBool("") fails and answers 400.
+# The two spellings the contract documents (true/1) and the two that mean
+# "no force" among bindable values (0/false) ARE covered below. If a client
+# ever needs `force=` or a non-boolean token, the fix belongs to the generated
+# binder (internal/http/router.go is outside this task's write scope).
+#
+# Rate budget: one /api/auth/login (critical bucket 20/20min); the rest are
+# /api/update/check in the 300/min default bucket (~12 cases).
+
+# ---------------------------------------------------------------------------
+# 1. anonymous access answers 401 UNAUTHORIZED.
+# ---------------------------------------------------------------------------
+GET /api/update/check
+GET /api/update/check?force=true
+
+# ---------------------------------------------------------------------------
+# 2. wrong route / wrong method — the contract only declares
+#    GET /api/update/check. Both sides must land on the same 404 envelope.
+# ---------------------------------------------------------------------------
+GET /api/update
+GET /api/update/checks
+
+# ---------------------------------------------------------------------------
+# 3. login as root (jar "u"), then the check itself.
+# ---------------------------------------------------------------------------
+POST /api/auth/login {"username":"root","password":"123456"} #login:root:123456 #cookies:u
+
+# first call: fills the 10-minute process cache
+# (success branch: 200 with latest_version 1.2.10 / update_available true;
+#  failure branch: 502 UPDATE_CHECK_FAILED with the connect-error message).
+GET /api/update/check #cookies:u #maskJson:.data.checked_at
+
+# second call without force: served from that cache, same body.
+GET /api/update/check #cookies:u #maskJson:.data.checked_at
+
+# force=true bypasses the cache and refetches.
+GET /api/update/check?force=true #cookies:u #maskJson:.data.checked_at
+
+# force=1 is the other accepted spelling; force=0 and force=false are false.
+GET /api/update/check?force=1 #cookies:u #maskJson:.data.checked_at
+GET /api/update/check?force=0 #cookies:u #maskJson:.data.checked_at
+GET /api/update/check?force=false #cookies:u #maskJson:.data.checked_at
+
+
+# ---------------------------------------------------------------------------
+# 4. @Roles('root'): an admin session is FORBIDDEN.
+# ---------------------------------------------------------------------------
+GET /api/update/check #login:parity-admin:123456 #cookies:a

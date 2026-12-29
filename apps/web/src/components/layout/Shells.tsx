@@ -75,13 +75,4 @@ export function PublicShell({ children, card = true }: { children: ReactNode; ca
   );
 }
 
-export function PublicTopBar() {
-  return (
-    <div className="public-top">
-      <Brand />
-      <ThemeToggle />
-    </div>
-  );
-}
-
 export { Icon };

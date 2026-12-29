@@ -1,0 +1,108 @@
+# Group: me — /api/me self-service surface (T3.7).
+#
+# Fixture: /tmp/np-seed.db, produced by
+#
+#   NP_SEED_PORT=3419 bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   sqlite3 /tmp/np-seed.db \
+#     "INSERT OR REPLACE INTO \"Option\"(key,value) VALUES('ServerAddress','https://push.example.com/');"
+#
+# The seed script gives a fresh root / 123456 with must_change_password=true,
+# which is the only reliable way to drive the forced-password-change loop.
+# ServerAddress is pinned because GET /api/me/push otherwise falls back to
+# http://127.0.0.1:$PORT — the two backends deliberately listen on different
+# ports, so the endpoint would differ for the wrong reason. The trailing slash
+# also exercises the Node `replace(/\/+$/, '')` trim.
+#
+# Ordering is not cosmetic: the session gate only lets PATCH /api/me and the
+# logout route through while must_change_password is set, so every other
+# authenticated case below can only run AFTER the loop closes. The jar `me` is
+# filled by the explicit login case, keeps working across the password change
+# (Node does not revoke sessions there), and is never re-logged-in with the old
+# password.
+#
+# /api/me lives in the ordinary rate-limit bucket (300/min), and exactly one
+# case touches the critical /api/auth/login bucket.
+
+# --- Unauthenticated: every me route answers 401 UNAUTHORIZED ---------------
+GET /api/me
+PATCH /api/me {"display_name":"x"}
+DELETE /api/me
+GET /api/me/security
+GET /api/me/push
+PATCH /api/me/push {"default_channel":null}
+POST /api/me/token
+POST /api/me/email/verification {"email":"someone@example.com"}
+GET /api/me/oauth/github/start
+DELETE /api/me/oauth/github
+
+# --- Forced password change loop (G3 criterion 5) --------------------------
+# hop 1: sign in as the seeded root; the response still says the change is due.
+POST /api/auth/login {"username":"root","password":"123456"} #cookies:me
+# hop 2: a normal me read is blocked by the session gate.
+GET /api/me #cookies:me
+# hop 3: the gate is module-wide, not per-route.
+GET /api/channels #cookies:me
+# hop 4: the exempt write sets the new password and clears the flag.
+PATCH /api/me {"old_password":"123456","password":"parity-pass-1"} #cookies:me
+# hop 5: same cookie, no re-login — the loop is closed.
+GET /api/me #cookies:me
+
+# --- Push settings and token ----------------------------------------------
+# no token yet: token_masked is null.
+GET /api/me/push #cookies:me
+# issuing a token returns the plaintext exactly once.
+POST /api/me/token #cookies:me #mask:token
+# afterwards only the mask is exposed.
+GET /api/me/push #cookies:me #mask:token_masked
+# re-issuing resets the token: the plaintext changes, the mask stays opaque.
+POST /api/me/token #cookies:me #mask:token
+
+# --- Security overview -----------------------------------------------------
+GET /api/me/security #cookies:me
+
+# --- Mailbox change --------------------------------------------------------
+# SMTP is unconfigured in the fixture, so no mail is attempted and the caller
+# is told the address can be saved but not used for recovery.
+POST /api/me/email/verification {"email":"root2@example.com"} #cookies:me
+# saving it needs no code in that mode, and syncs the email channel.
+PATCH /api/me {"email":"root2@example.com"} #cookies:me
+GET /api/me #cookies:me
+# the synced channel is now a legal default channel.
+PATCH /api/me/push {"default_channel":"email"} #cookies:me #mask:token_masked
+# a channel name the caller does not own is a 404, never a 403: the lookup is
+# owner-scoped, so "someone else's channel" and "no such channel" are the same
+# answer.
+PATCH /api/me/push {"default_channel":"not-mine"} #cookies:me #mask:token_masked
+# null clears the default channel.
+PATCH /api/me/push {"default_channel":null} #cookies:me #mask:token_masked
+
+# --- OAuth bindings --------------------------------------------------------
+# no provider is configured in the fixture: start is a 403, unbind a 422.
+GET /api/me/oauth/github/start #cookies:me
+DELETE /api/me/oauth/github #cookies:me
+
+# --- Request validation (Zod parity) --------------------------------------
+PATCH /api/me {"password":"short"} #cookies:me
+PATCH /api/me {"username":""} #cookies:me
+PATCH /api/me {"username":"a-really-long-name"} #cookies:me
+PATCH /api/me {"email":"not-an-email"} #cookies:me
+PATCH /api/me {"email_code":"123"} #cookies:me
+PATCH /api/me {"default_channel":"012345678901234567890"} #cookies:me
+PATCH /api/me {"email":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@b.co"} #cookies:me
+PATCH /api/me/push {"default_channel":"0123456789012345678901"} #cookies:me #mask:token_masked
+POST /api/me/email/verification {"email":"nope"} #cookies:me
+POST /api/me/email/verification {"email":""} #cookies:me
+
+# --- Mailbox clearing ------------------------------------------------------
+# an explicit empty string is the literal('') arm and clears the address.
+PATCH /api/me {"email":""} #cookies:me
+GET /api/me #cookies:me
+
+# --- Ordinary profile edits ------------------------------------------------
+# an empty object is a valid no-op.
+PATCH /api/me {} #cookies:me
+PATCH /api/me {"display_name":"改名"} #cookies:me
+GET /api/me #cookies:me
+
+# --- Self-deletion of the root account is refused -------------------------
+DELETE /api/me #cookies:me

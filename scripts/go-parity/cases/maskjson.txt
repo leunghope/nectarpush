@@ -1,0 +1,25 @@
+# maskjson — #maskJson 自检组（两侧实现都必须通过）
+#
+# 用途：证明 #maskJson 指令真的接进了规范化管线，而不是只在 jq 里能跑。
+# 本组全部是 GET，两侧响应除被掩码的字段外应当逐字节一致，因此无论被掩码
+# 字段两侧是否恰好相等，本组都必须 0 diff。
+#
+#   bash scripts/go-http-parity.sh /tmp/np-baseline.db maskjson
+#
+# case 1：只掩码一个标量路径 .data.uptime_seconds（health 的秒数是进程启动
+#         时间派的，两侧天然可能不等，正是它逼出了这个能力）。
+# case 2：掩码 + 老指令共存：.data.version 走 #maskJson，database 走
+#         旧的 #mask（按顶层键名），两条路径同时生效。
+# case 3：路径里带数组通配 .data.items[].id —— 两侧都没有这个字段，属于
+#         「匹配不到就是 no-op」的负向保护（不能因为路径写错就报错崩掉）。
+#
+# 数组通配真正命中元素的效果见 docs/qa-evidence/go-migration/t3-prep-run.txt
+# 里的 maskJson 实验（当前两侧共有的端点还没有「每行一个生成型 id」的数组，
+# 所以用同一份 jq 程序 + 构造体做前后 diff 证明，等 T3.x 的 channels/messages
+# 落地后由真实端点覆盖）。
+
+GET /api/health #maskJson:.data.uptime_seconds
+
+GET /api/health #maskJson:.data.version #mask:database
+
+GET /api/iceberg #maskJson:.data.items[].id

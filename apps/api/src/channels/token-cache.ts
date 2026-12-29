@@ -1,3 +1,4 @@
+import { expirySweep } from '../common/expiry';
 import { createHash } from 'node:crypto';
 
 /**
@@ -17,6 +18,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
+const sweep = expirySweep(cache, (entry) => entry.expiresAt);
 
 /** Key = type + appId + ':' + sha256(secret).slice(0, 16) (no plaintext secret). */
 export function cacheKey(type: string, appId: string, secret: string): string {
@@ -37,6 +39,7 @@ export function getCachedToken(key: string): string | null {
 
 /** Store a token with `expiresInSec`, expiring 5 minutes early. */
 export function putToken(key: string, token: string, expiresInSec: number): void {
+  sweep(Date.now());
   const ttl = Math.max(60, Math.floor(expiresInSec) - 300);
   cache.set(key, { token, expiresAt: Date.now() + ttl * 1000 });
 }

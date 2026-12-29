@@ -1,3 +1,4 @@
+import { useBriefChannels } from '@/hooks/channels';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,7 +9,7 @@ import { useDebouncedValue, useDocumentTitle } from '@/hooks/misc';
 import { useAuthStore } from '@/stores/auth';
 import { toast } from '@/stores/ui';
 import { useConfirm } from '@/components/ui/Modal';
-import type { Channel, ChannelListData, MessagePageData, MessageStatus } from '@nectarpush/shared';
+import type { Channel, MessagePageData, MessageStatus } from '@nectarpush/shared';
 import { PageHead, Alert, Empty, SkeletonRows } from '@/components/ui/Feedback';
 import { MessageStatusBadge } from '@/components/ui/StatusBadge';
 import { TableFoot } from '@/components/ui/Pagination';
@@ -61,10 +62,7 @@ export function MessagesPage() {
     setParams(next, { replace: true });
   }
 
-  const channelsQ = useQuery({
-    queryKey: ['channels', 'all'],
-    queryFn: () => call<ChannelListData>(api.GET('/api/channels', { params: { query: { brief: true } } })),
-  });
+  const channelsQ = useBriefChannels();
   const channels: Channel[] = channelsQ.data?.items ?? [];
 
   const listQ = useQuery({

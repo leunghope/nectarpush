@@ -1,0 +1,14 @@
+# 根 .gitignore 的 `dist/` 规则会忽略任何名为 dist 的目录；这里重新放行本目录，
+# 让占位的 internal/web/dist/.gitkeep 能入库，而 `make web` 复制进来的前端产物
+# 仍然不入库（stage 5 / T5.1）。规则顺序有意义：先放行目录，再忽略其内容，
+# 最后放行占位文件。
+!internal/web/dist/
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# 本目录的构建产物：`make build` 输出的单二进制。
+/bin/
+internal/web/embedmeta_gen.go
+
+# `go build ./cmd/dbdump` 在模块根留下的二进制（对拍工具构建产物）。
+/dbdump

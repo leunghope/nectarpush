@@ -52,7 +52,3 @@ export function sseHeartbeat(): void {
     }
   }
 }
-
-export function sseClientCount(): number {
-  return clients.size;
-}

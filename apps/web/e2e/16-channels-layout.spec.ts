@@ -1,9 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { exportingEvidence, screenshotOptions } from './evidence';
 import { ROOT_STATE } from './helpers';
-
-const SCREENSHOT_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshots/channels-layout');
 
 /**
  * 16 — 通道列表列结构：状态列不再右对齐（与其余列一样贴左），说明列限宽不再独占
@@ -13,7 +10,7 @@ const SCREENSHOT_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshot
 test.use({ storageState: ROOT_STATE });
 
 test('16 通道列表列结构：状态左对齐、创建时间列、操作按钮无图标且同字号', async ({ page }) => {
-  const stamp = Date.now().toString().slice(-6);
+  const stamp = exportingEvidence ? '000001' : Date.now().toString().slice(-6);
   const name = `e2e-layout-${stamp}`;
 
   const created = await page.request.post('/api/channels', {
@@ -89,17 +86,17 @@ test('16 通道列表列结构：状态左对齐、创建时间列、操作按�
     expect(descWidth).toBeLessThanOrEqual(246);
     expect(descWidth).toBeLessThan(tableWidth * 0.5);
 
-    // 浅色 / 深色各留一张证据截图
-    mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    // 日期断言使用真实值，只有导出候选图时遮盖动态时间。
+    const timestamps = table.locator('tbody td:nth-child(5) span');
     await page.getByRole('button', { name: '切换到明亮主题' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'channels-light.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('channels-layout/channels-light.png', [timestamps]), fullPage: true });
 
     await page.getByRole('button', { name: '切换到暗色主题' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'channels-dark.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('channels-layout/channels-dark.png', [timestamps]), fullPage: true });
 
     // 768px 窄屏：表格在容器内横向滚动，不撑破整页
     await page.getByRole('button', { name: '切换到明亮主题' }).click();
@@ -110,7 +107,7 @@ test('16 通道列表列结构：状态左对齐、创建时间列、操作按�
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(overflow).toBeLessThanOrEqual(0);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'channels-768.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('channels-layout/channels-768.png', [timestamps]), fullPage: true });
   } finally {
     await page.request.delete(`/api/channels/${channel.id}`);
   }

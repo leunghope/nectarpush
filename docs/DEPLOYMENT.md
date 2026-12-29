@@ -1,132 +1,112 @@
 # NectarPush 部署指南
 
-本指南覆盖单端口 Docker 部署、环境变量、首次初始化、反向代理 / TLS、备份还原与升级回滚。接口定义见 [openapi.yaml](openapi.yaml)，使用指南见 [API.md](API.md)。
+先按安装场景选择入口。本文默认从仓库根目录执行，Compose 命令在 `deploy/` 下执行。不要在命令输出、截图或问题报告中公开渲染后的配置。
 
----
+| 场景 | 执行顺序 | 何时停止 |
+| --- | --- | --- |
+| 空实例 | [首次准备](#首次准备) → [启动](#启动与检查) → [初次登录](#初次登录) | 数据目录已有内容、端口已占用或密钥未妥善保存 |
+| 已有实例 | [备份与恢复](#备份与恢复) → [升级与回滚](#升级与回滚) → [运行监控](#运行监控) | 备份无法验证、原密钥丢失或迁移报错 |
+| 评估 Go | [构建候选镜像](#go-版) → 在独立副本[启动](#compose-部署) → [核对数据与回退条件](#升级与回滚) | 测试实例与原服务共用挂载、名称或外发目标 |
 
-## 1. 部署形态
+## 运行方式
 
-镜像对外只暴露**一个端口**（容器内 `3000`），API 与 Web SPA 由同一个进程提供。内网 / 局域网直接访问时**不需要反向代理**，也不需要额外组件。
+| 目标 | 镜像和构建来源 | 如何启动 |
+| --- | --- | --- |
+| 使用发布版 | [Node Compose](../deploy/docker-compose.node.yml) | 从 GHCR 拉取发布镜像，不含构建目标 |
+| 从源码构建 Node | [Node Dockerfile](../deploy/Dockerfile) | 使用独立本地标签，不覆盖发布镜像或 Go 标签 |
+| 验证候选 Go 版 | [默认 Compose](../deploy/docker-compose.yml) | 使用 [Go Dockerfile](../deploy/Dockerfile.go) 构建 `nectarpush-go:local` |
 
-- 数据保存在容器内 `/data/nectarpush.db`（SQLite）；compose 默认把它**绑定挂载**到仓库的 `deploy/data/`（已在 `.gitignore`），所以重建镜像、`down`/`up`、甚至 Docker Desktop 重置虚拟机都不会动这份数据——只有主动删除 `deploy/data/` 才会清空。
-- 旧的命名卷（`deploy_nectarpush-data`）仍可用于 `-v` 方式部署；`backup.sh` / `restore.sh` 会自动区分目录与卷。
-- 入口脚本在每次启动前执行 `prisma migrate deploy`（可重复执行，不会重复建表），随后启动服务。
-- 镜像内置健康检查 `GET /api/health`；`docker ps` 显示 `healthy` 后再对外提供服务。
-- 镜像不终止 TLS。纯内网 HTTP 访问时会话 Cookie 不带 `Secure`，属预期行为；公网 HTTPS 请叠加反向代理（§5）。
+两份 Compose 文件可分别使用，端口、环境变量、容器名与挂载约定相同。两种模式不能同时运行在同一数据目录。发布流程仍构建 Node。
 
-## 2. 环境变量
+### 数据与配置
 
-### 2.1 必需 / 常用
+两种后端均使用 SQLite。容器内默认数据库为 `/data/nectarpush.db`。Compose 把 `deploy/data/` 挂载到 `/data`。下文单容器示例使用相同的宿主机目录，二者只能选一个运行。不要让两个实例同时迁移或写入同一份库。
 
-| 变量 | 必需 | 默认 / 示例 | 说明 |
-| --- | --- | --- | --- |
-| `SESSION_SECRET` | **是** | 32+ 字节随机串 | 会话 HMAC 密钥；compose 用 `${SESSION_SECRET:?…}` 强制要求。轮换会使全部会话失效 |
-| `ENCRYPTION_KEY` | 强烈建议 | 32+ 字节随机串 | 通道凭据 AES-256-GCM 加密；未设置时回退到 `SESSION_SECRET`。**一旦有加密数据，不可随意更换**，否则旧凭据无法解密 |
-| `DATABASE_URL` | 否 | `file:/data/nectarpush.db` | Prisma 连接串 |
-| `PORT` | 否 | `3000` | 容器内监听端口；compose 的 `PORT` 同时决定宿主机映射端口 |
-| `PUBLIC_BASE_URL` | 否 | `https://push.example.com` | 生成 Webhook 触发 URL / OAuth 回调 / 邮件链接的基址；系统设置里的 `ServerAddress` 优先 |
-| `TZ` | 否 | `Asia/Shanghai` | 容器时区 |
-| `COOKIE_SECURE` | 否 | 未设置（自动推导） | 会话 Cookie 的 `Secure` 属性。显式 `true`/`false` 优先；未设置且 `PUBLIC_BASE_URL` 为 `https://` 时自动开启 |
-| `TRUST_PROXY` | 否 | `false` | 是否信任 `X-Forwarded-For`。默认 `false`：限流只按直连 IP 计数；只有部署在会**覆盖**该头的反向代理后才设为 `true`（见 §5） |
-| `CORS_ORIGINS` | 否 | 未设置（反射请求源） | 允许跨源携带 Cookie 调用 API 的源，逗号分隔。未设置时反射任意 Origin（仅为本地开发保留）；**生产必须设置** |
-| `NODE_ENV` | 否 | `production` | 镜像已设置 |
+| 变量 | 用法 |
+| --- | --- |
+| `SESSION_SECRET` | Compose 必填，连 `down` 也会校验。轮换会使原会话失效。 |
+| `ENCRYPTION_KEY` | 用于加密通道凭据。未设置时回退到会话密钥。保留原有效值，随意更改会导致旧凭据无法解密。 |
+| `DATABASE_URL` | 默认 `file:/data/nectarpush.db`。自定义时确认挂载点、写权限及备份范围。 |
+| `PORT` | Compose 用它选择宿主机端口，默认映射到容器 3000。直接启动服务时它控制监听端口。 |
+| `PUBLIC_BASE_URL` | 外部访问基址。OAuth 回调还受系统设置 `ServerAddress` 影响。 |
+| `COOKIE_SECURE` | 未显式指定时按公开基址的 HTTPS 配置推导。HTTP 本地调试与 HTTPS 部署分开设置。 |
+| `CORS_ORIGINS` | 允许携带凭据的请求来源，多个值用逗号分开。生产环境显式列出实际来源，留空会反射请求源。 |
+| `TRUST_PROXY` | 默认关闭。仅在可信代理覆盖客户端转发头后开启。 |
+| `TZ` | Compose 默认 `Asia/Shanghai`。 |
 
-生成密钥：
+### 首次准备
 
-```bash
-openssl rand -hex 32   # SESSION_SECRET
-openssl rand -hex 32   # ENCRYPTION_KEY
-```
-
-### 2.2 通过系统设置（数据库）配置，不是环境变量
-
-以下由 root 在「系统设置」页面写入，敏感项在数据库中加密存储，页面不回显明文，**不要写进镜像或 compose 明文**：
-
-- **SMTP**：`SMTPServer` / `SMTPAccount` / `SMTPPort`（默认 465）/ `SMTPToken`。
-- **OAuth2 提供方**：卡片式表单管理，内置 GitHub 预设 + 自定义 Provider。每个提供方填写 `id`、显示名称、`authorize_url` / `token_url` / `userinfo_url`、`client_id`、`client_secret`、`scope`、`map_username`、`map_email`。`client_secret` 保存后不回显（只返回 `has_secret`），再次编辑留空表示保持不变。需在身份提供方登记 Redirect URI：`<PUBLIC_BASE_URL>/api/auth/oauth/<provider-id>/callback`。
-- **Turnstile**：`TurnstileEnabled` / `TurnstileSiteKey` / `TurnstileSecretKey`。
-- 注册 / 登录 / 邮箱验证开关、站点名称、`ServerAddress`、公告、关于、页脚、首页链接。
-
-## 3. Docker 部署
-
-### 3.1 compose（推荐，长期主机）
+以下示例适合新建的本机实例。已有数据请从凭据管理器恢复原密钥。先检查目标目录和端口，避免与现有实例共用。仅在 `deploy/.env` 不存在时生成配置，保管好这份文件，禁止提交或粘贴到日志。
 
 ```bash
-cd deploy
-
-cat > .env <<EOF
-SESSION_SECRET=$(openssl rand -hex 32)
-ENCRYPTION_KEY=$(openssl rand -hex 32)
-PORT=3000
-PUBLIC_BASE_URL=https://push.example.com
-TZ=Asia/Shanghai
-EOF
-
-docker compose up -d --build
-docker compose ps
-curl -fsS http://127.0.0.1:3000/api/health
+cd deploy && (
+  set -euC
+  umask 077
+  session=$(openssl rand -hex 32)
+  encryption=$(openssl rand -hex 32)
+  printf 'SESSION_SECRET=%s\nENCRYPTION_KEY=%s\nCORS_ORIGINS=http://127.0.0.1:3000\n' \
+    "$session" "$encryption" > .env
+)
 ```
 
-要点：
+仅在上一步成功或已备妥原配置后继续。数据库归档不包含这些环境变量，需单独保管。已有数据且原密钥不可用时，先停止升级，确认能恢复凭据。
 
-- 官方镜像发布在 `ghcr.io/leunghope/nectarpush`，同时提供 `linux/amd64` 与 `linux/arm64`。不想本地构建时用 `docker compose pull && docker compose up -d --no-build`；要固定版本就在 `.env` 里写 `NECTARPUSH_VERSION=0.2.1`（缺省为 `latest`）。
-- `SESSION_SECRET` 必填；`docker compose down` 等子命令也会校验该变量，建议始终带 `.env`。
-- 镜像构建上下文是仓库根目录（`deploy/docker-compose.yml` 的 `context: ..`）。
-- 版本号与提交号通过构建参数注入：CI 在 `v*` 标签构建时传 `APP_VERSION`（标签名）与 `GIT_COMMIT`；本地 `docker build --build-arg APP_VERSION=0.2.1 --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) …` 可得到同样的 `/api/version` 输出。未传时回退到 `package.json` 的版本号。
-- 「系统设置 → 版本更新 → 检查更新」会读取 GitHub Release 并与上面的版本号比较，因此自定义构建请显式传 `APP_VERSION`，否则永远显示「已是最新」。检查更新的上游默认是 GitHub Releases API，可用环境变量 `UPDATE_CHECK_URL` 覆盖为自建镜像（返回同样结构的 JSON）；GitHub 匿名接口有速率限制，可设 `GITHUB_TOKEN` 提高配额。
-- 数据目录 `deploy/data/`（绑定挂载）→ 容器 `/data`；不要把它当缓存删除，删了等于清库。
-- 静态资源：`/` 与 `/message/<uuid>` 应返回 `text/html`，`/assets/*.js|css` 应返回 200 且 MIME 正确。
+## 启动与检查
 
-### 3.2 单镜像运行
+### 单容器运行发布版
+
+在 `deploy/` 下运行。此例仅绑定本机回环地址。示例标签为 `0.2.1`，升级时替换为已确认可用的版本。
 
 ```bash
 docker run -d --name nectarpush \
-  -p 8080:3000 \
-  -v "$PWD/np-data":/data \
-  -e SESSION_SECRET=$(openssl rand -hex 32) \
-  -e ENCRYPTION_KEY=$(openssl rand -hex 32) \
-  -e TZ=Asia/Shanghai \
+  -p 127.0.0.1:3000:3000 \
+  -v "$PWD/data:/data" --env-file .env \
   ghcr.io/leunghope/nectarpush:0.2.1
 ```
 
-镜像名可以换成本地构建的 tag（如 `nectarpush:0.2.1`），两者行为一致。
+直接运行时 `--env-file` 将文件内容传入容器。如果在文件中自定义了 `PORT`，端口映射的容器端也要使用该值。
 
-升级：`docker rm -f nectarpush` → 用同一条 `docker run` 挂同一个卷挂载新镜像；启动时自动迁移。
+### Compose 部署
 
-## 4. 首次初始化与安全
+在 `deploy/` 下选择一条路径。当前 Compose 映射默认对宿主机所有接口开放。只供本机或同机反代访问时，将本地配置的端口映射限制到 `127.0.0.1:3000:3000`。首次改密完成前限制外部访问。
 
-1. 打开站点，使用 `root / 123456` 登录。
-2. 系统**强制跳转改密**（服务端拦截，未改密只能访问改密与登出接口）；设置强密码后进入工作台。
-3. 进入「系统设置」：填写 SMTP、站点名称、`ServerAddress` / 公开地址；按需开启邮箱验证 / Turnstile。
-4. 先创建一个 `none` 通道做测试发送（不会真的发出去），再配置真实通道。
-5. 如需封闭部署，关闭自助注册。
+**使用 Node 发布版**时设置 `NECTARPUSH_VERSION`，生产实例固定已验证的版本。后续 `ps`、`logs`、`down` 和回滚命令使用同一 `-f` 参数。
 
-上线前必须：
+```bash
+docker compose -f docker-compose.node.yml config --quiet
+docker compose -f docker-compose.node.yml pull
+docker compose -f docker-compose.node.yml up -d --no-build
+```
 
-- 立即修改 root 初始密码，不要把 `123456` 留在任何环境。
-- 配置 SMTP 并发送一封测试邮件（未配置时找回密码接口仍返回统一提示，但邮件不会真正发出）。
-- 使用 HTTPS 并设置 `PUBLIC_BASE_URL=https://…`（或 `COOKIE_SECURE=true`），使会话 Cookie 带 `Secure`。
-- 生产设置 `CORS_ORIGINS`，否则任意站点都能用用户 Cookie 调用接口。
-- 备份 `deploy/data/`（`./deploy/backup.sh -c nectarpush`），定期演练恢复。
-- 轮换 `ENCRYPTION_KEY` 会导致已有通道凭据无法解密；如需轮换，先导出 / 重录所有通道 secret。
+**本地构建 Go** 时使用源码仓库和独立数据目录。以下命令使用候选配置，默认容器名和端口与发布版相同。要并行验证，必须先隔离容器名、端口和挂载，仅修改 Compose 项目名不足以消除冲突。
 
-角色：`user` / `admin` / `root`；root 仅一个，不能注销。
+```bash
+docker compose -f docker-compose.yml config --quiet &&
+  docker compose -f docker-compose.yml up -d --build
+```
 
-## 5. 反向代理与 TLS（可选）
+已有经核对的本地 Go 镜像时用 `up -d --no-build`。需要本地构建 Node 时，从仓库根目录运行 `docker build -f deploy/Dockerfile -t nectarpush-node:local .`。切换后端前按[升级与回滚](#升级与回滚)停止原服务，避免同时写库。
 
-仅在需要公网 HTTPS / 对外域名时采用。配置模板：[`deploy/nginx.conf.example`](../deploy/nginx.conf.example)。应用只监听内网 / 回环，由 nginx 终止 TLS。
+### 初次登录
 
-### 5.1 三个必须保持一致的环境变量
+1. 用 `docker ps` 查看容器状态。待健康检查通过后执行 `curl -fsS http://127.0.0.1:3000/api/health`。自定义宿主机端口时替换示例值。
+2. 全新空库会初始化管理员。使用用户名 `root` 和初始密码 `123456` 登录，立即按提示修改密码。改密前服务端限制受保护接口。
+3. 确认工作台、静态资源及登录正常。按需配置 SMTP、注册策略和站点地址。测试通道可能真实外发，选用已授权的测试目标。各通道的验证范围见[通道验证](#通道验证)。
+4. 通过 `/api/version` 记录运行版本。构建可传入 `APP_VERSION` 和 `GIT_COMMIT`。检查更新使用 GitHub Releases，覆盖上游时需显式给容器注入 `UPDATE_CHECK_URL`，Compose 默认未透传该变量。
 
-| 变量 | 生产取值 | 作用 |
-| --- | --- | --- |
-| `PUBLIC_BASE_URL` | `https://push.example.com` | 拼 OAuth 回调、Webhook 触发地址、邮件链接的基址 |
-| `TRUST_PROXY` | `true`（仅在代理**覆盖**了 `X-Forwarded-For` 时） | 让限流按真实客户端 IP 计数 |
-| `COOKIE_SECURE` | `true` | 会话 Cookie 带 `Secure` |
+### 在工作台配置服务
 
-三者必须保持一致：`PUBLIC_BASE_URL` 写成 `http://` 会让 OAuth 回调和 Cookie 一起退回不安全形态；`TRUST_PROXY=true` 但代理用追加而非覆盖，等于把限流键交给客户端控制；`COOKIE_SECURE=true` 而实际仍是明文 HTTP，浏览器会拒绝回传 Cookie，表现为「登录成功但立刻掉登录」。
+由 root 在「系统设置」中配置 SMTP、登录与注册策略、站点地址、OAuth2 提供方及 Turnstile。敏感值不要写入仓库或操作记录。
 
-### 5.2 必须覆盖 `X-Forwarded-For`
+- **邮件**。设置 `SMTPServer`、`SMTPAccount`、`SMTPPort`（默认 465）与 `SMTPToken`。用已授权的邮箱核实收件后再启用依赖邮件的验证流程。
+- **OAuth2**。选择 GitHub 预设或配置自定义提供方，检查发现结果和实际回调地址。已有提供方保留原 ID 且密钥留空时可保留旧值。
+- **Turnstile**。先填写 `TurnstileSiteKey` 与 `TurnstileSecretKey`，再开启 `TurnstileCheckEnabled`。
+
+## 反向代理与登录回调
+
+使用 [nginx 示例](../deploy/nginx.conf.example) 配置 TLS。设 `PUBLIC_BASE_URL=https://push.example.com`、`CORS_ORIGINS=https://push.example.com`，确认 `COOKIE_SECURE=true`。明文 HTTP 下启用 Secure 会使浏览器无法正常回传会话。示例未单独配置 WebSocket 升级。若使用客户端通道，还需为 `/ws/client` 单独配置升级转发，并确认客户端能收到欢迎帧。
+
+### 覆盖 `X-Forwarded-For`
 
 ```nginx
 proxy_set_header X-Forwarded-For $remote_addr;              # 正确：整体替换
@@ -135,7 +115,7 @@ proxy_set_header X-Forwarded-For $remote_addr;              # 正确：整体替
 
 应用开启 `TRUST_PROXY=true` 后取 `X-Forwarded-For` 的**最左值**作为限流键。`$proxy_add_x_forwarded_for` 会保留客户端伪造值并置于最左，导致限流被绕过；`$remote_addr` 用代理实际看到的对端地址替换整个头。多层代理（CDN + nginx）时应在**边缘**做覆盖。
 
-### 5.3 SSE 必须关闭代理缓冲
+### 为 SSE 关闭代理缓冲
 
 `GET /api/events` 是长连接事件流（25 秒心跳）。反向代理需单独一个 `location = /api/events`：
 
@@ -149,11 +129,11 @@ proxy_read_timeout 3600s;
 
 若出现「打开页面后消息不刷新、刷新才出现」，优先检查 `proxy_buffering` 与 `proxy_read_timeout`。
 
-### 5.4 请求体上限对应
+### 请求体上限
 
 应用侧请求体上限是 1MB，nginx 侧应保持一致：`client_max_body_size 1m;`。若业务需要调大，**同时**改两处。
 
-### 5.5 OAuth 回调与配置步骤
+### OAuth 回调与配置步骤
 
 `redirect_uri` 由系统设置里的 `ServerAddress` 优先拼装（其次 `PUBLIC_BASE_URL`，都没有才回退 `http://127.0.0.1:<PORT>`），即 `<基址>/api/auth/oauth/<provider-id>/callback`，**不读请求头**。实际生效的基址可在「系统设置 → OAuth2」每个提供方的回调地址处看到并复制（接口 `GET /api/options/oauth2/callback` 返回 `{base_url, source}`）。换域名 / 换端口后，必须到身份提供方登记新的完整 URI，否则 IdP 会以 `redirect_uri_mismatch` 拒绝。基址必须与浏览器地址栏的 scheme/host/port 完全一致。
 
@@ -162,93 +142,108 @@ proxy_read_timeout 3600s;
 1. 复制 `deploy/nginx.conf.example`，替换 `server_name`、证书路径、`upstream` 地址。
 2. 应用侧设置 `PUBLIC_BASE_URL=https://<域名>`、`TRUST_PROXY=true`、`COOKIE_SECURE=true`，重启。
 3. `nginx -t` 通过后 reload；确认 80→443 跳转生效。
-4. 快速验证：登录响应 `Set-Cookie` 应含 `Secure; HttpOnly; SameSite=Lax`；OAuth `start` 的 `Location` 中 `redirect_uri` 应为 https 域名；`curl -N https://<域名>/api/events` 应持续收到心跳。
+4. 验证登录响应的 Cookie 属性及 OAuth 跳转的 `redirect_uri`。在已登录的浏览器网络面板查看 `/api/events` 是否保持连接并持续收到心跳。
 5. 到身份提供方登记新回调 URI，并做一次真实登录验证。
 
 > 正式上线须使用受信证书，并把 IdP 侧回调、DNS、HSTS 一并切换。
 
-## 6. 备份与还原
+## 备份与恢复
 
-镜像里没有 `sqlite3` CLI，备份走**短暂停机 + 归档**，停机后归档可以保证数据一致。
+在仓库根目录使用 [backup.sh](../deploy/backup.sh) 与 [restore.sh](../deploy/restore.sh)。先确认实际数据目录或卷名，停写并预留维护窗口。
 
 ```bash
-# 备份：停容器 → 归档 → 自动重启，产出 backups/nectarpush-<时间戳>.tar.gz + sha256
 ./deploy/backup.sh -c nectarpush
-
-# 还原：非空目标必须显式 --force（会清空目标内现有数据）
-./deploy/restore.sh backups/nectarpush-<时间戳>.tar.gz -c nectarpush --force
 ```
 
-默认目标是宿主机目录 `deploy/data/`（compose 的绑定挂载），脚本直接在宿主机用 `tar` 打包/解包，不需要辅助镜像。加 `-v deploy_nectarpush-data` 则回到旧的 Docker 卷模式（需要含 `tar` 的辅助镜像，默认 `deploy-nectarpush:latest`，可用 `NP_IMAGE` 指定）。
+默认将 `deploy/data/` 归档到 `backups/`，输出归档路径和 SHA-256 校验值。归档和校验通过后才发布最终文件名。用 `-d` 指定源目录，`-o` 指定独立输出目录。传入 `-c` 时只重启原本运行的容器，启动或健康检查失败会返回非零退出码。省略 `-c` 时应先停止写入。
 
-脚本选项：`-d/--dir` 指定数据目录、`-v/--volume` 指定数据卷、`-o/--out` 指定备份输出目录、`-c/--container` 指定停启的容器；`NP_DATA` / `NP_VOLUME` / `NP_BACKUP_DIR` / `NP_CONTAINER` 可覆盖默认值。
+两种恢复方式均需 Python 3.9 或更高版本及标准库 SQLite 支持。先确认备份来源和校验值，保管好原加密密钥。通过 SSH 运维时，在运行 Docker 引擎的主机上执行脚本，确保归档和临时路径在该主机可用。
 
-## 7. 升级与回滚
-
-### 7.1 升级
+**目录恢复**先在独立空目录演练。确保数据目录所在文件系统有空间容纳解压副本。以能够读写目标及其父目录的同一用户执行。
 
 ```bash
-./deploy/backup.sh -c nectarpush     # 先备份
-
-cd deploy
-# 用预构建镜像时：改 .env 里的 NECTARPUSH_VERSION，再拉取
-docker compose pull
-docker compose up -d --no-build
-
-# 从源码构建时改为：
-# docker compose down && docker compose up -d --build
-curl -fsS http://127.0.0.1:3000/api/health
+mkdir -p "$RESTORE_DIR"
+./deploy/restore.sh "$ARCHIVE" -d "$RESTORE_DIR"
 ```
 
-入口脚本会在启动前执行 `prisma migrate deploy`（可重复执行，不会重复建表）。升级后检查：`/` 返回 HTML、`/api/health` 200、登录、消息列表、公开页。
+1. 脚本在同一父目录建立 `.np-restore-*` 工作目录。校验 gzip、归档路径、可用空间和文件类型，只接收普通文件及目录。归档根目录需有一个 `.db`、`.sqlite` 或 `.sqlite3` 文件。校验业务表、SQLite 完整性及外键后才允许停机。
+2. 非空目标需要 `--force` 且必须含有可识别的数据库文件。原目录换名保存在工作目录的 `previous/`，再将已验证副本换入。两次换名之间有短暂空窗，请在维护窗口操作。
+3. 对运行中的实例传入 `-c nectarpush`。启动后等待容器健康检查，没有健康检查时仅核实运行状态。启动检查失败时，停止新进程、保留失败副本并回滚旧目录。若无法确认新进程已停止，不强行换回，请先停写并核对日志中的工作目录。未指定容器时需自行启动和验收。
+4. 核实登录、消息、通道、投递记录。工作目录含敏感数据，成功与失败副本均不会自动清理。按备份保留要求确认后另行处理。
 
-#### 从 0.1.x 命名卷升级
-
-0.1.0 及更早的 compose 把数据放在命名卷 `deploy_nectarpush-data`；0.1.1 起改为 `deploy/data/` 绑定挂载，旧卷**不会自动迁移**。先备份旧卷，再还原到新目录（在仓库根目录执行）：
+**旧版命名卷恢复**只接受新卷名。仓库当前的 Compose 默认挂载宿主机目录，只有实际使用命名卷的部署才需要此流程。先记录原卷名、镜像版本和挂载配置。准备本机已有、可信且含 `sh`、`ls`、`cp` 和 `diff` 的辅助镜像，临时目录和新卷各需容纳一份解压数据。
 
 ```bash
-./deploy/backup.sh -v deploy_nectarpush-data -c nectarpush -o backups
-./deploy/restore.sh backups/nectarpush-<时间戳>.tar.gz -d deploy/data -c nectarpush --force
+NP_CONTAINER='' NP_IMAGE="${HELPER_IMAGE:?}" ./deploy/restore.sh "$ARCHIVE" -v "${NEW_VOLUME:?}"
 ```
 
-卷模式需要含 `tar` 的辅助镜像，默认 `deploy-nectarpush:latest`；本机没有该镜像时用 `NP_IMAGE=<含 tar 的镜像>` 指定。也可以不迁移，把 `deploy/docker-compose.yml` 的 `volumes` 改回 `deploy_nectarpush-data:/data` 继续用旧卷。
+1. 脚本在临时目录执行与目录恢复相同的归档和数据库检查，核实新卷创建标记及空卷状态，复制后递归比对内容。已有卷即使为空也拒绝复用。卷模式拒绝 `--force`、`-c` 和非空的 `NP_CONTAINER`。旧自动化需改用明确的新卷名。
+2. 成功仅表示新卷已写入且比对通过。脚本不切换挂载、不启停业务容器。失败时保留已创建的卷供排查，勿挂载到生产实例。重试请另选新卷名。
+3. 在隔离环境验证新卷，使用原加密密钥，禁止真实外发。确认备份时间点和可能丢失的后续写入。切换前停止写入和旧实例，将实际部署的 `/data` 挂载改为新卷并重建容器。恢复流量前检查健康状态、登录、消息、通道和投递记录。
+4. 验收失败时先确认新实例已停止，再恢复原卷挂载与原镜像版本并重建容器，复核健康状态。若新卷已接收写入，先核对增量数据再回切。原卷保留到验收完成并单独确认清理为止。
 
-### 7.2 回滚
+## 升级与回滚
 
-1. 保留上一版本镜像 tag（不要只用 `latest`）。
-2. `./deploy/backup.sh -c nectarpush` 留一份当前状态。
-3. `docker compose down`（保留 `deploy/data/`，不要删除绑定挂载目录）。
-4. 如有破坏性变更：`./deploy/restore.sh backups/<归档> -c nectarpush --force`。
-5. 用上一版本镜像 `docker compose up -d`。
-6. 验证 `/api/health`、登录、消息 / 通道数量。
+| 时点 | 操作和判断依据 |
+| --- | --- |
+| 切换前 | 暂停上游写入，等待在途投递完成。记录原镜像、挂载、版本、消息和通道数量，备份数据库并核实原密钥可用。 |
+| 升级 | 在 `deploy/` 选定新镜像。拉取发布版时按[Compose 部署](#compose-部署)显式选用 Node 配置。Node 入口执行 Prisma 迁移，Go 使用内嵌 SQL。 |
+| 验证 | 检查容器健康、`/api/health`、`/api/version`、工作台登录、消息与通道数量及原有凭据可用性。迁移报错、无法登录或数据异常时停止放量。 |
+| 仅回退镜像 | 确认旧版兼容当前库后，在 `deploy/` 按当前配置停止服务，再用上一版本对应的 Compose 文件与 `up -d --no-build` 启动。按上行重新验证，再恢复流量。 |
+| 数据不兼容或兼容性不明 | 暂停写入并保留故障现场及当前备份。先用升级前备份在独立目录验证旧版。核对升级后新增数据和恢复损失，确认后再切换目录。 |
 
-> 如果新版本已执行破坏性迁移，仅回滚镜像可能不兼容；以数据库备份恢复为准。回滚前先确认迁移是否可逆。
+单容器部署需用原启动参数、密钥和挂载重建目标版本容器。裸机部署应停进程，切换匹配的程序及静态资源，按同样的数据库兼容性与验收步骤处理。不要对已有数据重复执行首次密钥生成步骤。
 
-## 8. 通道与真实到达状态
+### 运行监控
 
-当前共 16 类通道：15 类 `status: core`（已接入真实发送，其中 10 类已完成真实到达验证，5 类验收到 A/B 级），1 类 `status: draft`（`tencent_alarm`）。下表按验证等级分组。
+两端停机时为异步投递预留最多 10 秒等待。启动时统计未完成的消息和含待处理明细的消息，记录数量，不自动重发。若出现告警，先核对上游是否已接收、投递明细和服务日志。写回失败不代表上游未收到消息，确认后再决定是否人工补发。
 
-**已完成真实到达验证的通道（10）**
 
-| 类型 | 名称 | 实测发送 | 说明 |
-| --- | --- | --- | --- |
-| `none` | 不推送（已从新建列表隐藏） | ✅ 已验证 | 仅保存到本地数据库 / 直接成功，无外发依赖 |
-| `group` | 群组 | ✅ 已验证 | 父消息聚合，分发给已验证的子通道 |
-| `email` | 邮件 | ✅ 已验证 | 真实投递到收件箱；接生产邮件服务商注意 SPF/DKIM |
-| `telegram` | Telegram | ✅ 已验证 | 需 Bot Token / Chat ID；Stage 10 真实凭据发送成功 |
-| `discord` | Discord | ✅ 已验证 | 需 Webhook URL；2026-11-24 用户实测实发 |
-| `ding` | 钉钉 | ✅ 已验证 | 需 Webhook URL + 加签 Secret；2026-11-24 用户实测实发 |
-| `lark` | 飞书 | ✅ 已验证 | 需 Webhook URL + 签名密钥；2026-11-24 用户实测实发 |
-| `bark` | Bark | ✅ 已验证 | 需 Push Key / 服务器地址；2026-11-24 用户实测实发 |
-| `webhook` | Webhook（原 custom） | ✅ 已验证 | 需外部 HTTPS 端点；2026-11-24 用户实测实发 |
-| `client` | WebSocket 客户端 | ✅ 已验证 | Stage 12 自动化 WS 端到端（连接/推送落帧/拒绝路径/单连接驱逐），证据 `docs/qa-evidence/stage12/logs/04-client-ws.log` |
+建议每 30 秒从用户访问的入口请求 `/api/health`。请求超时、HTTP 状态码非 200，或响应中 `data.status`、`data.database` 任一字段不为 `ok` 时告警。数据库不可用时服务仍可能返回 HTTP 200。
 
-**占位通道（1 个，`status: draft`）**：`tencent_alarm`（腾讯云告警）。只有配置表单、能力标记与占位实现，**还没用真实凭据实测发送，不能用于生产**。其中以 `description` 作为告警内容，`title` 不保证进入告警。
+同时监控容器重启次数、数据目录所在磁盘的使用率和 `/api/events` 断连情况。可从磁盘使用率 80% 开始预警，根据消息增长和备份空间调整阈值。
 
-**Stage 13 转正通道（5 个，`status: core`）**：`test`（微信测试号）、`corp_app`（企微应用号）、`corp`（企微群机器人）、`lark_app`（飞书自建应用）、`one_bot`（QQ/OneBot）已实现真实 HTTP 发送，验收到 A/B 级（mock 单测 + 契约 / 前端标签回归，证据 `docs/qa-evidence/stage13/`）；**C 级真凭据实发尚未做**，部署后请逐类用真实凭据「测试发送」确认到达后再用于生产。
+### 故障定位
 
-## 9. 已知限制
+| 现象 | 优先检查 |
+| --- | --- |
+| Compose 提示缺少变量或镜像 | 从 `deploy/` 执行，检查配置来源、`image` 和本地镜像标签。不要在工单粘贴展开后的配置。 |
+| 健康检查失败或页面空白 | 核对端口、挂载权限、迁移日志。Go 单文件还要检查构建时是否嵌入前端。 |
+| 登录后回到登录页 | 检查访问协议、Cookie、允许来源及反向代理，确认密钥未被重新生成。 |
+| 推送接口返回成功但目标没收到 | 核实 UUID、消息状态、逐通道明细和外部平台回执，见 [API 指南](API.md)。 |
+| 工作台长时间未更新 | 检查事件流和反代缓冲，再查询消息详情确认最终状态。 |
 
-- 当前版本只在 **SQLite** 上测试过。切换 MySQL / PostgreSQL 需修改 Prisma datasource provider 并生成对应迁移，未做测试。
-- `ENCRYPTION_KEY` 必须保持稳定；接口定义以 [openapi.yaml](openapi.yaml) 为准，升级客户端前先比对枚举与状态码。
-- 15 类 `core` 通道：10 类已完成真实到达验证（见 §8）——`none`/`group`/`email`/`telegram` 有 QA 证据；`discord`/`ding`/`lark`/`bark`/`webhook` 为 2026-11-24 用户实测确认，仓库内暂无对应证据文件；`client` 为 Stage 12 自动化 WS 端到端。另 5 类（`test`/`corp_app`/`corp`/`lark_app`/`one_bot`）仅验收到 A/B 级，尚未用真实凭据实发。`tencent_alarm` 为占位实现，不可用于生产。人工桌面客户端 UI 仍未实测；欢迎补交日志或截图。
+## 通道验证
+
+`core` 表示有实现。历史记录的验证方式如下，部署到新环境时应按实际目标复验。
+
+| 范围 | 已知验证边界 |
+| --- | --- |
+| `email` | Go 候选版通过 465 隐式 TLS 向外部 SMTP 服务投递，用户确认收件箱收到同步推送。其他传输模式需另验。 |
+| `telegram` | 历史实收已确认。部署前检查机器人仍在目标会话中且有发言权限。 |
+| `discord`、`ding`、`lark`、`bark` | Go 候选版的通道测试和同步推送均获平台接受。用户确认四个目标均收到带标记的同步推送。 |
+| `webhook` | 用户曾确认实发成功，Go 候选版仍需用受控 HTTPS 接收端实测。 |
+| `none`、`group`、`client` | 分别验证本地处理、子通道分发和 WebSocket 自动化收帧。桌面客户端界面仍待实测。 |
+| `test`、`corp_app`、`corp`、`lark_app`、`one_bot` | 有模拟请求或自动化验证，真实凭据到达待核实。 |
+| `tencent_alarm` | 仅占位，不能用于生产发送。 |
+
+## Go 版
+
+Go 候选镜像可从仓库根目录构建。构建需要根清单、pnpm 工作区配置与锁文件、`apps/web`、`packages/shared`、`apps/api-go`、[Go Dockerfile](../deploy/Dockerfile.go) 及其[构建过滤规则](../deploy/Dockerfile.go.dockerignore)。前端构建阶段使用 Node.js 和 pnpm。只验证 Go 时使用 [Go Compose](../deploy/docker-compose.yml) 即可，无需检出 `apps/api` 或 Node Compose。已有部署请保留原配置和镜像用于回滚。
+
+```bash
+docker build -f deploy/Dockerfile.go -t nectarpush-go:local .
+```
+
+Go 镜像与 `make -C apps/api-go build` 将根 [package.json](../package.json) 的版本编入二进制。镜像构建可显式传入 `--build-arg APP_VERSION=版本号` 和 `--build-arg GIT_COMMIT=提交号`。启动后检查 `/api/version`，版本依次取 `APP_VERSION`、`npm_package_version` 和内置值。未提供提交号时 `commit` 为 `null`。直接执行 `go build` 保留兼容回退值，不能用于核对发行版本。不要将凭据传入构建参数。
+
+可选的[镜像冒烟测试](../deploy/test_go_image.sh)使用无外网的临时容器和空内存盘，检查前端资源、缓存验证头、初始化与正常停机。它会在退出时移除测试容器，不能挂载已有数据。
+
+```bash
+docker run --rm -i --network none --tmpfs /data --entrypoint /bin/sh \
+  nectarpush-go:local -s < deploy/test_go_image.sh
+```
+
+运行前确认 Compose 的 `image` 指向刚构建的镜像，按上文[升级与回滚](#升级与回滚)切换。两端使用同一 SQLite 结构及 `_prisma_migrations` 记账。切回 Node 时恢复发布镜像名和已验证的版本，保留数据挂载与密钥。历史切换成功不保证将来所有迁移都可逆。
+
+裸机编译见[贡献指南](../CONTRIBUTING.md)。`np migrate` 只执行迁移，`np` 会在启动时迁移并初始化。候选镜像与 `make build` 都在编译时生成内嵌资源元数据，用于返回 `ETag` 和 `Last-Modified`。直接执行 `go build` 不会自动准备页面和这些元数据。

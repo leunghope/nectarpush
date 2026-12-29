@@ -39,6 +39,12 @@
       "prisma",
       "esbuild",
       "unrs-resolver"
-    ]
+    ],
+    "overrides": {
+      "@prisma/config@6.19.3>effect": "3.22.1",
+      "@nestjs/platform-fastify@11.2.8>fastify": "^5.12.10",
+      "@nestjs/platform-fastify@11.2.8>find-my-way": "^9.11.0",
+      "@nestjs/cli@11.0.24>glob": "13.0.7"
+    }
   }
 }

@@ -15,6 +15,7 @@
 #   deploy/backup.sh -d /path/to/data -o /var/backups
 #   deploy/backup.sh -v deploy_nectarpush-data -o /var/backups
 set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -77,28 +78,57 @@ else
   }
 fi
 
+if [[ "$MODE" == dir ]]; then
+  DATA_DIR="$(cd "$DATA_DIR" && pwd -P)"
+  [[ "$DATA_DIR" != / ]] || { echo "拒绝备份根目录" >&2; exit 1; }
+fi
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd -P)"
+if [[ "$MODE" == dir && "$OUT/" == "$DATA_DIR/"* ]]; then
+  echo "归档目录不能位于数据目录内" >&2
+  exit 1
+fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
-NAME="nectarpush-$STAMP.tar.gz"
+NAME="nectarpush-$STAMP-$$.tar.gz"
 ARCHIVE="$OUT/$NAME"
+PARTIAL="$ARCHIVE.partial"
+[[ ! -e "$ARCHIVE" && ! -e "$PARTIAL" ]] || exit 1
 
 restart_container() {
-  if [[ -n "$CONTAINER" ]]; then
-    docker start "$CONTAINER" >/dev/null 2>&1 || true
-    echo "已启动容器 $CONTAINER"
+  local code=$?
+  trap - EXIT
+  if ! docker start "$CONTAINER" >/dev/null; then
+    echo "启动容器失败，请手动检查 $CONTAINER" >&2
+    exit 1
   fi
-  echo "$ARCHIVE"
+  local state
+  for _ in {1..60}; do
+    state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$CONTAINER")"
+    case "$state" in
+      healthy|running) echo "容器已启动 $CONTAINER"; return "$code" ;;
+      starting) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+  echo "容器未通过启动检查 $CONTAINER" >&2
+  exit 1
 }
 
 if [[ -n "$CONTAINER" ]]; then
-  trap restart_container EXIT
-  echo "停止容器 $CONTAINER ..."
-  docker stop "$CONTAINER" >/dev/null
+  state="$(docker inspect -f '{{.State.Running}}' "$CONTAINER")"
+  case "$state" in
+    true)
+      docker stop "$CONTAINER" >/dev/null
+      trap restart_container EXIT
+      ;;
+    false) echo "容器原已停止，保持停止状态" ;;
+    *) echo "容器状态未知" >&2; exit 1 ;;
+  esac
 fi
 
 if [[ "$MODE" == dir ]]; then
   echo "归档数据目录 $DATA_DIR -> $ARCHIVE ..."
-  tar czf "$ARCHIVE" -C "$DATA_DIR" .
+  COPYFILE_DISABLE=1 tar czf "$PARTIAL" -C "$DATA_DIR" .
 else
   echo "归档数据卷 $VOLUME -> $ARCHIVE ..."
   # 必须覆盖 ENTRYPOINT：应用镜像的入口脚本会先跑迁移再启动 API，
@@ -107,9 +137,11 @@ else
     -v "$VOLUME":/data:ro \
     -v "$OUT":/backup \
     "$IMAGE" \
-    czf "/backup/$NAME" -C /data .
+    czf "/backup/$NAME.partial" -C /data .
 fi
 
+tar tzf "$PARTIAL" >/dev/null
+mv "$PARTIAL" "$ARCHIVE"
 SIZE="$(du -h "$ARCHIVE" | awk '{print $1}')"
 if command -v sha256sum >/dev/null 2>&1; then
   SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
@@ -117,5 +149,5 @@ else
   SHA="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
 fi
 
-echo "完成：${ARCHIVE}（${SIZE}）"
+echo "归档已就绪：${ARCHIVE}（${SIZE}）"
 echo "sha256：$SHA"

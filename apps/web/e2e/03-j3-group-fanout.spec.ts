@@ -86,6 +86,7 @@ test('J3 群组通道一次发送扇出多个子通道，失败项可原位重�
   await page.getByRole('button', { name: '发送消息' }).click();
   await expect(page.getByText('群组部分失败')).toBeVisible({ timeout: 20_000 });
 
+  await expect(page.getByText('部分通道发送失败，请在消息详情中查看')).toBeVisible();
   const partial = await messageByTitle(page, '群组部分失败');
   expect(partial.status).toBe('partial');
 

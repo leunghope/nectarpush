@@ -1,0 +1,52 @@
+# push group — GET/POST /push/{username} and POST /api/v1/push/{username}
+#
+# FIXTURE REQUIRED — do NOT run this group against /tmp/np-baseline.db:
+# the cases below assume a database where
+#   * root.accessToken = enc("tok-abc-123") under ENCRYPTION_KEY=np-parity-fixed-encryption-key
+#   * demo is disabled and user "nopersist" exists with allowSaveMessage=0
+#   * root owns channel "np-none" (type none, enabled) and "off" (type none, disabled)
+#   * Option SMTPServer/SMTPAccount/SMTPToken are deleted
+# so the email channel fails deterministically ("邮件服务未配置") and no case can
+# reach the network. The baseline db has SMTP configured and root defaultChannel=邮箱,
+# so running these cases there would attempt REAL email delivery.
+# Fixture recipe: docs/qa-evidence/go-migration/t3.1-wiring-run.txt §1.
+#
+# Known deviations NOT expressed as active cases (same evidence file §4):
+#   * Authorization: Bearer <token> — the harness has no #header/#bearer
+#     directive; verified by hand with curl on both backends (both 200).
+#   * POST /api/v1/push/root with an EMPTY body — Node 200 (lenient Fastify),
+#     Go 400 VALIDATION_FAILED because the contract marks requestBody
+#     required:true. Accepted intentional deviation; excluded from PASS.
+
+# user resolution + token gate (404 / 403 / 401 / 401)
+GET /push/nosuchuser?title=x
+GET /push/demo?title=x
+GET /push/root?title=x
+GET /push/root?title=x&token=wrong
+
+# token accepted: channel:none success, default channel email failure, unknown
+# channel, @all fan-out (email fails, np-none succeeds)
+GET /push/root?title=x&token=tok-abc-123&channel=np-none #maskJson:.data.uuid
+GET /push/root?title=x&token=tok-abc-123 #maskJson:.data.uuid
+GET /push/root?title=x&token=tok-abc-123&channel=nope
+GET /push/root?title=x&token=tok-abc-123&to=bogus
+GET /push/root?title=x&token=tok-abc-123&to=off
+GET /push/root?title=x&token=tok-abc-123&to=@all #maskJson:.data.uuid
+
+# async delivery needs a persisted message (allowSaveMessage=0 user)
+GET /push/nopersist?title=x&async=true
+
+# POST bodies: JSON channel/token, /api/v1 alias, missing token, query token
+POST /push/root {"title":"x","channel":"np-none","token":"tok-abc-123"} #maskJson:.data.uuid
+POST /api/v1/push/root {"title":"x","channel":"np-none","token":"tok-abc-123"} #maskJson:.data.uuid
+POST /push/root {"title":"x"}
+POST /push/root?token=tok-abc-123 #maskJson:.data.uuid
+
+# Fastify maxParamLength=100: over-long username routes to the framework 414
+# body (not the contract envelope) for POST, and to the SPA/JSON 404 for GET.
+POST /push/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+POST /api/v1/push/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# Binding failure mapping (T3.1 G2): malformed JSON is 400 VALIDATION_FAILED on
+# both sides; only the human-readable message differs, so it is masked.
+POST /api/v1/push/root?token=tok-abc-123 { #mask:message

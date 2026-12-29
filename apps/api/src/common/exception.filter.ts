@@ -62,7 +62,8 @@ export class UnifiedExceptionFilter implements ExceptionFilter {
         body.code = 'VALIDATION_FAILED';
         body.message = raw.message || '请求无效';
       } else {
-        this.logger.error(exception.message, exception.stack);
+        // 驱动错误可能包含参数、上游地址或代码上下文。只记录异常类别。
+        this.logger.error(`unhandled error: ${exception.constructor.name}`);
       }
     }
 

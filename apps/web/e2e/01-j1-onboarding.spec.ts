@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { BASE, adminResetPassword, createUser } from './helpers';
+import { BASE, adminResetPassword, createUser, setOption } from './helpers';
 
 /**
  * J1 — first deployment. The root session itself is created by auth.setup.ts
@@ -64,5 +64,15 @@ test('J1c root 建通道 → 发送 → 消息列表 → 公开正文页', async
   await pub.goto(`/message/${uuid}`);
   await expect(pub.getByText(/Hello/)).toBeVisible();
   await expect(pub.locator('.article').getByText('NectarPush', { exact: true })).toBeVisible();
-  await ctx.close();
+  try {
+    await setOption(page.request, 'MessageRenderEnabled', 'false');
+    const denied = await ctx.request.get('/api/messages/' + uuid);
+    expect(denied.status()).toBe(404);
+    expect(await denied.json()).toMatchObject({ success: false, code: 'NOT_FOUND' });
+    const status = await ctx.request.get('/api/messages/' + uuid + '/status');
+    expect((await status.json()).data).toEqual({ uuid, status: 'success' });
+  } finally {
+    await setOption(page.request, 'MessageRenderEnabled', 'true');
+    await ctx.close();
+  }
 });

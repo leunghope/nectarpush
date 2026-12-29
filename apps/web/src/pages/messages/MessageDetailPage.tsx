@@ -1,3 +1,4 @@
+import { useSendMessage } from '@/hooks/sendMessage';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +19,7 @@ import { Icon } from '@/components/ui/Icon';
 export function MessageDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const deliver = useSendMessage();
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [editing, setEditing] = useState(false);
@@ -84,10 +86,7 @@ export function MessageDetailPage() {
   async function resend() {
     setBusy(true);
     try {
-      await call(api.POST('/api/messages/{id}/resend', { params: { path: { id: Number(id) } } }));
-      toast.success('已重新发送');
-      qc.invalidateQueries({ queryKey: ['message', id] });
-      qc.invalidateQueries({ queryKey: ['messages'] });
+      await deliver(api.POST('/api/messages/{id}/resend', { params: { path: { id: Number(id) } } }), '已重新发送');
     } catch (err) {
       toast.error(errMessage(err));
     } finally {
@@ -104,7 +103,8 @@ export function MessageDetailPage() {
       );
       qc.setQueryData(['message', id], updated);
       qc.invalidateQueries({ queryKey: ['messages'] });
-      toast.success(updated.status === 'success' ? '失败项已重试成功' : '已重试失败项，仍有通道未成功');
+      if (updated.status === 'success') toast.success('失败项已重试成功');
+      else toast.warning('已重试失败项，仍有通道未成功');
     } catch (err) {
       toast.error(errMessage(err));
     } finally {

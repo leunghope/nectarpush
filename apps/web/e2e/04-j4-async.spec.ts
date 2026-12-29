@@ -21,6 +21,7 @@ test('J4 异步发送 → 投递明细在后台收敛到成功', async ({ page }
   await page.getByRole('button', { name: '发送消息' }).click();
   const sent = (await (await sendResponse).json()).data as { uuid: string; status: string };
   expect(sent.status).toBe('async_pending');
+  await expect(page.getByText('已提交异步发送')).toBeVisible();
   expect(sent.uuid).toBeTruthy();
 
   let messageId: number | null = null;

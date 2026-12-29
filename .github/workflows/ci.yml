@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/go-candidate-*']
   pull_request:
 
 jobs:
@@ -28,11 +28,155 @@ jobs:
       - name: Run checks
         run: bash scripts/verify.sh
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: apps/api-go/go.sum
+
+      - name: Check Node and Go interoperability
+        env:
+          NP_FULL_VERIFY: '1'
+          WEB_DIST: ${{ github.workspace }}/apps/web/dist
+        run: |
+          make -C apps/api-go web
+          go -C apps/api-go vet -tags=nodeinterop ./...
+          go -C apps/api-go test -tags=nodeinterop -count=1 ./internal/db ./internal/http
+
+      - name: Check for unexpected workspace changes
+        if: always()
+        run: printf '[]' | node scripts/verify-worktree.mjs after
+
   docker:
     name: Docker image build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Compare Compose runtime settings
+        run: python3 -B deploy/test_compose.py
+
       - name: Build single-port image
         run: docker build -f deploy/Dockerfile -t nectarpush:ci .
+
+  # Go 后端（apps/api-go）的独立检查：与 Node 门禁并行，互不阻塞。
+  # 这不是发布门禁——镜像仍由 docker-publish.yml 用 Node 版 deploy/Dockerfile 构建；
+  # 把 Go 版设为发布镜像需要单独决策（见 docs/DEPLOYMENT.md §10）。
+  # Only the verify job builds the Node backend for interoperability checks.
+  api-go:
+    name: Go backend (build + vet + test + lint + e2e)
+    env:
+      NP_FULL_VERIFY: '1'
+      WEB_DIST: ${{ github.workspace }}/apps/web/dist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            apps/api-go
+            apps/web
+            packages/shared
+            scripts
+            docs
+            deploy
+
+      # go.mod 的 go 指令（1.26.10）是下限；deploy/Dockerfile.go 用 golang:1.27-alpine
+      # 构建生产镜像，CI 对齐 1.27.x，避免「CI 绿、镜像构建挂」。
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: apps/api-go/go.sum
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Build Web and standalone Go binary
+        run: |
+          test ! -e apps/api
+          pnpm install --frozen-lockfile --filter web... --filter @nectarpush/shared
+          pnpm --filter web build
+          make -C apps/api-go build
+
+      - name: go build
+        working-directory: apps/api-go
+        run: go build ./...
+
+      - name: go vet
+        working-directory: apps/api-go
+        run: go vet ./...
+
+      - name: go test
+        working-directory: apps/api-go
+        run: go test -count=1 ./...
+
+      # 硬门禁：35 条既有告警已在 TD-01 清零（证据
+      # docs/qa-evidence/go-migration/tech-debt-run.txt §2）。本地
+      # `scripts/verify.sh --go` 的 lint 步同样是硬失败。
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+          args: --build-tags=nodeinterop
+          working-directory: apps/api-go
+
+      - name: Run Playwright against Go
+        run: |
+          pnpm --filter web exec playwright install --with-deps chromium
+          NP_API_RUNTIME=go pnpm --filter web exec playwright test
+
+      - name: Replay HTTP compatibility cases without the Node backend
+        run: |
+          test ! -e apps/api
+          bash scripts/go-parity-all.sh --replay
+
+      - name: Check restore drills without the Node backend
+        run: |
+          test ! -e apps/api
+          python3 -B deploy/test_restore.py
+
+      - name: Check for unexpected workspace changes
+        if: always()
+        run: printf '[]' | node scripts/verify-worktree.mjs after
+
+  # Validate the candidate on native runners without pushing an image or tag.
+  go-image:
+    name: Go image (${{ matrix.arch }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/api-go
+            apps/web
+            packages/shared
+            deploy
+
+      - name: Build and smoke-test the standalone Go image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test ! -e apps/api
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          docker build -f deploy/Dockerfile.go --build-arg GIT_COMMIT="$GITHUB_SHA" -t nectarpush-go:ci .
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' nectarpush-go:ci)" = "linux/$ARCH"
+          docker run --rm -i --network none --tmpfs /data --entrypoint /bin/sh \
+            -e EXPECTED_VERSION="$(node -p 'require("./package.json").version')" \
+            -e EXPECTED_COMMIT="$GITHUB_SHA" \
+            nectarpush-go:ci -s < deploy/test_go_image.sh
+
+      - name: Check restart and offline restore to a new volume
+        run: bash deploy/test_go_volume.sh nectarpush-go:ci

@@ -169,23 +169,7 @@ export class MeService {
     const row = await this.prisma.user.findFirst({ where: { id: user.id, deletedAt: null } });
     if (!row) throw new ApiError('USER_NOT_FOUND', '用户不存在');
     if (row.role === 'root') throw new ApiError('FORBIDDEN', 'root 用户不能注销，请先转移所有权');
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        username: `deleted_${row.id}`,
-        email: null,
-        passwordHash: null,
-        accessToken: null,
-        displayName: `已注销用户${row.id}`,
-        status: 'disabled',
-        deletedAt: new Date(),
-      },
-    });
-    // D-03：软删不走 FK 级联，显式清空 OAuth 绑定，释放身份供他人绑定。
-    await this.prisma.oAuthBinding.deleteMany({ where: { userId: user.id } });
-    await this.prisma.channel.deleteMany({ where: { ownerId: user.id } });
-    await this.prisma.webhook.deleteMany({ where: { ownerId: user.id } });
-    return { deleted: user.id };
+    return this.prisma.softDeleteAccount(row.id);
   }
 
   /** POST /api/me/token — issue or rotate the global push token. */

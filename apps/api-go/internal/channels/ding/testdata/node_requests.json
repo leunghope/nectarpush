@@ -1,0 +1,337 @@
+{
+  "generatedBy": "node v26.13.0, real DingAdapter with Date.now=1700000000123 and mocked fetch",
+  "cases": [
+    {
+      "name": "markdown with url and @all",
+      "cfg": {
+        "url": "http://placeholder/robot/send?access_token=abc",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "标题",
+        "description": "描述",
+        "content": "内容",
+        "url": "https://example.com/x"
+      },
+      "overrideTo": "@all",
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0,\"errmsg\":\"ok\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?access_token=abc&timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"markdown\",\"markdown\":{\"title\":\"标题\",\"text\":\"内容\\n\\n[查看详情](https://example.com/x)\"},\"at\":{\"isAtAll\":true,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0,\"errmsg\":\"ok\"}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "text with url lacking query",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "只标题",
+        "description": "描述"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"只标题\\n描述\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "title only duplicates in text body",
+      "cfg": {
+        "url": "http://placeholder/robot/send?access_token=abc",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "只标题"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?access_token=abc&timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"只标题\\n只标题\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "no html escaping",
+      "cfg": {
+        "url": "http://placeholder/robot/send?access_token=abc",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "<b>&",
+        "content": "x",
+        "url": "https://e.com/?a=1&b=<2>"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?access_token=abc&timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"markdown\",\"markdown\":{\"title\":\"<b>&\",\"text\":\"x\\n\\n[查看详情](https://e.com/?a=1&b=<2>)\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "no secret leaves url untouched",
+      "cfg": {
+        "url": "http://placeholder/robot/send?access_token=abc"
+      },
+      "msg": {
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?access_token=abc",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"D\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "trimmed @all",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": "  @all  ",
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":true,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "fullwidth bar is not a separator",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": "138，139｜140",
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[\"138\",\"139｜140\"]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "errcode nonzero",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":310000,\"errmsg\":\"sign not match\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": false,
+        "message": "钉钉返回错误：{\"errcode\":310000,\"errmsg\":\"sign not match\"}",
+        "raw": "{\"errcode\":310000,\"errmsg\":\"sign not match\"}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "errcode string zero fails",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":\"0\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": false,
+        "message": "钉钉返回错误：{\"errcode\":\"0\"}",
+        "raw": "{\"errcode\":\"0\"}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "null body fails",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "null"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": false,
+        "message": "钉钉返回错误：null",
+        "raw": "null",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "errcode zero with 500 status succeeds",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 500,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "missing url",
+      "cfg": {},
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": null,
+        "requestBody": null,
+        "success": false,
+        "message": "缺少 Webhook 地址",
+        "raw": null,
+        "hasLatency": false
+      }
+    },
+    {
+      "name": "empty content masks title",
+      "cfg": {
+        "url": "http://placeholder/robot/send"
+      },
+      "msg": {
+        "title": "T",
+        "content": ""
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": null,
+        "requestBody": null,
+        "success": false,
+        "message": "消息内容为空",
+        "raw": null,
+        "hasLatency": false
+      }
+    },
+    {
+      "name": "long body truncates message and raw",
+      "cfg": {
+        "url": "http://placeholder/robot/send",
+        "secret": "SECtest123"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/robot/send?timestamp=1700000000123&sign=evdVqagxBPBx5NCX3x%2BvYp1Vcj8mjZ96XVUN2WJ7jjc%3D",
+        "requestBody": "{\"msgtype\":\"text\",\"text\":{\"content\":\"T\\nD\"},\"at\":{\"isAtAll\":false,\"atMobiles\":[]}}",
+        "success": false,
+        "message": "钉钉返回错误：{\"errcode\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "raw": "{\"errcode\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "hasLatency": true
+      }
+    }
+  ]
+}

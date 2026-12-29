@@ -1,0 +1,160 @@
+# users group — T3.6 (admin user management: 9 endpoints, role ladder, 8 manage
+# actions, soft delete/restore, OAuth binding unbind).
+#
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3231 NP_PARITY_GO_PORT=3331 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db users
+#
+# Fixture notes
+# ------------
+# seed-db.sh yields a database with exactly ONE row: root (id=1) / 123456 with
+# mustChangePassword=true. That flag makes the session guard answer 403
+# PASSWORD_CHANGE_REQUIRED for every /api/users route (only PATCH /api/me and
+# POST /api/auth/logout are exempt), so root cannot reach this module directly.
+# Bootstrap therefore clears the flag over HTTP, without touching the database:
+#
+#   1. POST /api/auth/login  root/123456            -> 200, session cookie
+#   2. PATCH /api/me         {old_password, password} -> 200, must_change_password=false
+#
+# (me.service.ts sets mustChangePassword=false on a self-service password change
+# and does NOT revoke the session, so the same cookie keeps working.)
+#
+# Deterministic ids: the seed rows occupy id=1, so the three users created below
+# get ids 2 (alice), 3 (bob) and 4 (carol) on BOTH sides — the literal /2, /3 and
+# /4 paths are derived from the shared sequence, not guessed.
+#
+# Rate budget: /api/auth/* is the critical bucket (20 per 20 minutes per IP).
+# This group spends 4 of them (root, bob, carol logins and nothing else); the
+# rest of it is /api/users or /api/me (300/min). Recount before adding auth
+# cases.
+#
+# Masking policy
+# --------------
+#   #mask:created_at,deleted_at   rows created during the run carry a wall-clock
+#                                 timestamp, and a soft delete stamps deleted_at
+#                                 at run time. Seed rows (root) keep the same
+#                                 value on both sides, but masking by key keeps
+#                                 the cases independent of which rows they list
+#                                 (null deleted_at is masked symmetrically too).
+#   The ISO shape itself is asserted deterministically in Go by
+#   TestUserViewMatchesNodeShape.
+#   The bob/carol login cases mask it too: a successful login echoes the user
+#   view of a row created during this run, so its created_at is wall-clock.
+#   ids and usernames are NOT masked: a mismatch there is a real regression.
+#
+# Not covered here (see docs/qa-evidence/go-migration/t3.6-run.txt):
+#   - missing request bodies (POST /api/users, PATCH /api/users/{id}, POST
+#     /manage): same class — the Go binder answers 422 before the RolesGuard
+#     could answer 403.
+#   - unbinding for a password-less user (422 该用户尚未设置登录密码): the HTTP
+#     API cannot clear a password, so this branch is covered by Go tests only.
+#   - the restore username-collision fallback (restored_<id>_<n>): unreachable
+#     while the unconditional unique index on User.username exists.
+
+# ── 1. session bootstrap: root/123456 -> clear the forced-password-change flag ──
+
+# not logged in at all
+GET /api/users
+
+# login root; body proves must_change_password=true is the starting state
+POST /api/auth/login {"username":"root","password":"123456"} #cookies:admin
+
+# self-service password change clears the flag and keeps the session valid
+PATCH /api/me {"old_password":"123456","password":"rootpass1"} #cookies:admin
+
+# ── 2. list / create ───────────────────────────────────────────────────────────
+
+GET /api/users #cookies:admin
+
+POST /api/users {"username":"alice","password":"alicepass","display_name":"Alice"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users {"username":"bob","password":"bobpass12"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users {"username":"carol","password":"carolpass"} #cookies:admin #mask:created_at,deleted_at
+
+# keyword matches username or display name; page block reports Node's field names
+GET /api/users?keyword=ali #cookies:admin #mask:created_at,deleted_at
+GET /api/users?page=1&page_size=2 #cookies:admin #mask:created_at,deleted_at
+
+# ── 3. create validation + role ceiling ────────────────────────────────────────
+
+# missing password -> 422 with the Zod issue array
+POST /api/users {"username":"nopass"} #cookies:admin
+# length boundaries -> 422
+POST /api/users {"username":"toolongusername","password":"12345678"} #cookies:admin
+POST /api/users {"username":"okname","password":"short"} #cookies:admin
+# root actor may not create an equal-ranked root (duplicate name is irrelevant:
+# the rank check runs first)
+POST /api/users {"username":"root2","password":"root2pass","role":"root"} #cookies:admin
+
+# ── 4. detail ──────────────────────────────────────────────────────────────────
+
+GET /api/users/2 #cookies:admin #mask:created_at,deleted_at
+GET /api/users/999 #cookies:admin
+
+# ── 5. the eight manage actions (pre-state -> post-state in the response) ──────
+
+POST /api/users/2/manage {"action":"disable"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"enable"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"allow_send_email_to_others"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"disallow_send_email_to_others"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"allow_save_message"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"disallow_save_message"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"promote"} #cookies:admin #mask:created_at,deleted_at
+POST /api/users/2/manage {"action":"demote"} #cookies:admin #mask:created_at,deleted_at
+# unknown action -> 422 listing the enum
+POST /api/users/2/manage {"action":"bogus"} #cookies:admin
+
+# ── 6. root protection (403, message differs from the generic ladder one) ──────
+
+DELETE /api/users/1 #cookies:admin
+# disabling the actor's own root row is the only path that reaches the root guard
+POST /api/users/1/manage {"action":"disable"} #cookies:admin
+
+# ── 7. role ladder: admin actor vs root target, user actor vs everything ───────
+
+# promote bob to admin so a real admin session exists (password is known)
+POST /api/users/3/manage {"action":"promote"} #cookies:admin #mask:created_at,deleted_at
+POST /api/auth/login {"username":"bob","password":"bobpass12"} #cookies:bob #mask:created_at
+
+# admin may list, may read a lower-ranked user, may not touch root
+GET /api/users #cookies:bob #mask:created_at,deleted_at
+GET /api/users/2 #cookies:bob #mask:created_at,deleted_at
+GET /api/users/1 #cookies:bob
+POST /api/users/1/manage {"action":"disable"} #cookies:bob
+DELETE /api/users/1 #cookies:bob
+# an admin may not create a peer admin
+POST /api/users {"username":"peeradmin","password":"peerpass1","role":"admin"} #cookies:bob
+
+# user-role actor: the @Roles('admin') guard rejects every route with 403
+POST /api/auth/login {"username":"carol","password":"carolpass"} #cookies:carol #mask:created_at
+GET /api/users #cookies:carol
+GET /api/users/2 #cookies:carol
+POST /api/users/2/manage {"action":"enable"} #cookies:carol
+
+# ── 8. OAuth bindings ──────────────────────────────────────────────────────────
+
+GET /api/users/2/oauth #cookies:admin
+# no binding for this provider -> 404 OAUTH_BINDING_NOT_FOUND
+DELETE /api/users/2/oauth/github #cookies:admin
+# provider segment longer than 32 chars -> 422 提供方标识无效
+DELETE /api/users/2/oauth/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa #cookies:admin
+
+# ── 9. pagination range validation (handler-level 422) ────────────────────────
+
+GET /api/users?page=-1628 #cookies:admin
+GET /api/users?page_size=101 #cookies:admin
+# Q-06: invalid numeric IDs or list parameters must retain the resource envelope.
+GET /api/users?page_size=abc #cookies:admin
+GET /api/users/9223372036854775808 #cookies:admin
+
+# ── 10. soft delete + restore ─────────────────────────────────────────────────
+
+DELETE /api/users/2 #cookies:admin
+GET /api/users/2 #cookies:admin
+GET /api/users?include_deleted=true #cookies:admin #mask:created_at,deleted_at
+# restore keeps the stored anonymised name deleted_<id>, then revokes sessions
+POST /api/users/2/restore #cookies:admin #mask:created_at,deleted_at
+# a second restore is 404, and a live user cannot be restored either
+POST /api/users/2/restore #cookies:admin
+POST /api/users/4/restore #cookies:admin
+# the restored user is back in the default list view
+GET /api/users #cookies:admin #mask:created_at,deleted_at

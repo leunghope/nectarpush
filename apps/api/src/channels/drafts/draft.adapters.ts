@@ -1,4 +1,4 @@
-import { Capabilities, ChannelAdapter, ConfigField } from '../adapter.interface';
+import { Capabilities, ConfigField } from '../adapter.interface';
 import { caps, field, DraftAdapterBase } from '../adapter.base';
 
 /** Draft (skeleton) channel adapters: config forms work, send is unimplemented. */

@@ -14,18 +14,52 @@ export type SmtpCatcher = {
   close: () => Promise<void>;
 };
 
+const isHexDigit = (code: number): boolean =>
+  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/**
+ * Decodes a quoted-printable body into a string (TD-08).
+ *
+ * The bytes must be collected first and decoded as UTF-8 at the end: `=E9=83=A8`
+ * is three bytes of one character, so the previous per-byte
+ * `String.fromCharCode(...)` turned every multi-byte character into mojibake
+ * (`部署` → `éƒ¨`). Soft line breaks (`=\r\n`) are removed by the caller.
+ */
+function decodeQuotedPrintable(body: string): string {
+  const input = Buffer.from(body, 'utf8');
+  const output = Buffer.alloc(input.length);
+  let written = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const byte = input[index];
+    if (
+      byte === 0x3d &&
+      index + 2 < input.length &&
+      isHexDigit(input[index + 1]) &&
+      isHexDigit(input[index + 2])
+    ) {
+      output[written] = Number.parseInt(
+        String.fromCharCode(input[index + 1], input[index + 2]),
+        16,
+      );
+      written += 1;
+      index += 2;
+      continue;
+    }
+    output[written] = byte;
+    written += 1;
+  }
+  return output.subarray(0, written).toString('utf8');
+}
+
 function decodeBody(raw: string): string {
   const split = raw.indexOf('\r\n\r\n');
   const headers = (split === -1 ? '' : raw.slice(0, split)).toLowerCase();
-  let body = split === -1 ? raw : raw.slice(split + 4);
+  const body = split === -1 ? raw : raw.slice(split + 4);
   if (headers.includes('content-transfer-encoding: base64')) {
     return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
   }
   if (headers.includes('content-transfer-encoding: quoted-printable')) {
-    body = body.replace(/=\r?\n/g, '');
-    body = body.replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) =>
-      String.fromCharCode(Number.parseInt(hex, 16)),
-    );
+    return decodeQuotedPrintable(body.replace(/=\r?\n/g, ''));
   }
   return body;
 }
@@ -79,8 +113,14 @@ export async function startSmtpCatcher(): Promise<SmtpCatcher> {
         index = buffer.indexOf('\n');
 
         if (inData) {
-          if (line === '.') finishMessage();
-          else dataLines.push(line);
+          if (line === '.') {
+            finishMessage();
+          } else {
+            // RFC 5321 §4.5.2: a body line that starts with "." is sent with an
+            // extra leading dot (".."), and the receiver strips it. Without this
+            // the stored body keeps the transport escape.
+            dataLines.push(line.startsWith('.') ? line.slice(1) : line);
+          }
           continue;
         }
 

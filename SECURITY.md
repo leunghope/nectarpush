@@ -7,6 +7,8 @@
 | 0.1.x | ✅ 接收安全修复 |
 | 更早 | ❌ 不再维护 |
 
+上表未列出 0.2.x 的维护承诺。报告时请附上实际版本，支持范围由维护者确认。
+
 ## 报告漏洞
 
 请不要为安全漏洞创建公开 Issue。
@@ -17,13 +19,4 @@
 
 ## 部署安全要点
 
-NectarPush 的安全默认值需要正确的部署配置才能生效，上线前请确认：
-
-- **立即修改初始密码**：默认 `root / 123456` 首次登录强制改密，不要把初始密码留在任何环境。
-- **`SESSION_SECRET`**：必填，32+ 字节随机串；轮换会使全部会话失效。
-- **`ENCRYPTION_KEY`**：通道凭据 AES-256-GCM 加密密钥；一旦有加密数据不可随意更换。
-- **`CORS_ORIGINS`**：生产必须设置，否则任意站点都能用用户 Cookie 调用接口。
-- **`TRUST_PROXY`**：默认 `false`；仅在反向代理**覆盖** `X-Forwarded-For` 后才设为 `true`，否则限流可被伪造头绕过。
-- **HTTPS**：设置 `PUBLIC_BASE_URL=https://…` 或 `COOKIE_SECURE=true`，使会话 Cookie 带 `Secure`。
-
-详见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+首次改密、密钥保管、来源限制和可信代理配置见[部署指南](docs/DEPLOYMENT.md)。提交复现材料前请遮盖 Cookie、令牌、触发链接和消息内容。

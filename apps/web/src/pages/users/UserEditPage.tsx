@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
+import { ACCOUNT_REMOVAL_NOTICE } from '@/lib/account';
 import { errMessage } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
 import { useDocumentTitle } from '@/hooks/misc';
@@ -57,7 +58,7 @@ export function UserEditPage() {
   const oauthQ = useQuery({
     queryKey: ['user-oauth', id],
     queryFn: () => call<UserOAuthListData>(api.GET('/api/users/{id}/oauth', { params: { path: { id: Number(id) } } })),
-    enabled: isEdit && !!current && !current.deleted_at,
+    enabled: isEdit && !!current,
   });
 
   async function submit(e: FormEvent) {
@@ -114,7 +115,7 @@ export function UserEditPage() {
   async function removeUser() {
     const ok = await confirm({
       title: '删除用户',
-      message: `确定删除用户「${username}」吗？该用户将进入已注销状态，可由管理员恢复。`,
+      message: `确定删除用户「${username}」吗？${ACCOUNT_REMOVAL_NOTICE}`,
       confirmText: '确认删除',
       danger: true,
     });
@@ -143,17 +144,6 @@ export function UserEditPage() {
       }));
       toast.success('已解绑');
       qc.invalidateQueries({ queryKey: ['user-oauth', id] });
-    } catch (err) {
-      toast.error(errMessage(err));
-    }
-  }
-
-  async function restoreUser() {
-    try {
-      await call(api.POST('/api/users/{id}/restore', { params: { path: { id: Number(id) } }, body: {} }));
-      toast.success('用户已恢复');
-      qc.invalidateQueries({ queryKey: ['user', id] });
-      qc.invalidateQueries({ queryKey: ['users'] });
     } catch (err) {
       toast.error(errMessage(err));
     }
@@ -264,146 +254,133 @@ export function UserEditPage() {
                 <div className="kv">
                   <div className="kv-row"><dt>用户 ID</dt><dd className="mono">{current.id}</dd></div>
                   <div className="kv-row"><dt>当前角色</dt><dd><UserRoleBadge role={current.role} /></dd></div>
-                  <div className="kv-row"><dt>状态</dt><dd><UserStatusBadge status={current.status} deleted={!!current.deleted_at} /></dd></div>
+                  <div className="kv-row"><dt>状态</dt><dd><UserStatusBadge status={current.status} /></dd></div>
                   <div className="kv-row"><dt>创建时间</dt><dd>{formatDate(current.created_at)}</dd></div>
-                  <div className="kv-row"><dt>注销时间</dt><dd>{current.deleted_at ? formatDate(current.deleted_at) : '—'}</dd></div>
                 </div>
 
-                {current.deleted_at ? (
-                  <div className="section-actions">
-                    <button className="btn" onClick={restoreUser}>恢复该用户</button>
+                <div className="setting-row">
+                  <div className="setting-label">
+                    <h3>角色</h3>
+                    <p>提升或降级用户权限</p>
                   </div>
-                ) : (
-                  <>
-                    <div className="setting-row">
-                      <div className="setting-label">
-                        <h3>角色</h3>
-                        <p>提升或降级用户权限</p>
-                      </div>
-                      <div className="setting-control">
-                        <select
-                          className="select"
-                          value={role}
-                          onChange={(e) => changeRole(e.target.value as UserRole)}
-                          disabled={current.role === 'root'}
-                        >
-                          {(current.role === 'user' || current.role === 'admin') && (
-                            <>
-                              <option value="user">普通用户</option>
-                              <option value="admin">管理员</option>
-                            </>
-                          )}
-                          {current.role === 'root' && <option value="root">超级管理员</option>}
-                        </select>
-                      </div>
-                    </div>
+                  <div className="setting-control">
+                    <select
+                      className="select"
+                      value={role}
+                      onChange={(e) => changeRole(e.target.value as UserRole)}
+                      disabled={current.role === 'root'}
+                    >
+                      {(current.role === 'user' || current.role === 'admin') && (
+                        <>
+                          <option value="user">普通用户</option>
+                          <option value="admin">管理员</option>
+                        </>
+                      )}
+                      {current.role === 'root' && <option value="root">超级管理员</option>}
+                    </select>
+                  </div>
+                </div>
 
-                    <div className="setting-row">
-                      <div className="setting-label">
-                        <h3>账号状态</h3>
-                        <p>停用后无法登录，但历史消息保留</p>
-                      </div>
-                      <div className="setting-control">
-                        <Switch
-                          checked={current.status === 'active'}
-                          onChange={(v) => manage(v ? 'enable' : 'disable', v ? '已启用' : '已停用')}
-                          label={current.status === 'active' ? '已启用' : '已停用'}
-                        />
-                      </div>
-                    </div>
+                <div className="setting-row">
+                  <div className="setting-label">
+                    <h3>账号状态</h3>
+                    <p>停用后无法登录，但历史消息保留</p>
+                  </div>
+                  <div className="setting-control">
+                    <Switch
+                      checked={current.status === 'active'}
+                      onChange={(v) => manage(v ? 'enable' : 'disable', v ? '已启用' : '已停用')}
+                      label={current.status === 'active' ? '已启用' : '已停用'}
+                    />
+                  </div>
+                </div>
 
-                    <div className="section-actions">
-                      <button className="btn btn-sm btn-danger" onClick={removeUser}>删除用户</button>
-                    </div>
-                  </>
-                )}
+                <div className="section-actions">
+                  <button className="btn btn-sm btn-danger" onClick={removeUser}>删除用户</button>
+                </div>
               </div>
             </section>
 
-            {!current.deleted_at && (
-              <section className="panel">
-                <div className="panel-title">
-                  <div className="panel-title-copy">
-                    <h2>权限</h2>
-                    <p>消息发送与存储的细粒度控制</p>
+            <section className="panel">
+              <div className="panel-title">
+                <div className="panel-title-copy">
+                  <h2>权限</h2>
+                  <p>消息发送与存储的细粒度控制</p>
+                </div>
+              </div>
+              <div className="panel-body">
+                <div className="setting-row">
+                  <div className="setting-label">
+                    <h3>向他人的邮箱发送消息</h3>
+                    <p>允许该用户使用 email 通道发送给非本人邮箱</p>
+                  </div>
+                  <div className="setting-control">
+                    <Switch
+                      checked={current.permissions.send_email_to_others}
+                      onChange={(v) =>
+                        manage(
+                          v ? 'allow_send_email_to_others' : 'disallow_send_email_to_others',
+                          v ? '已开启：可发送给他人邮箱' : '已关闭：仅可发送给本人邮箱',
+                        )
+                      }
+                      label={current.permissions.send_email_to_others ? '已开启' : '已关闭'}
+                    />
                   </div>
                 </div>
-                <div className="panel-body">
-                  <div className="setting-row">
-                    <div className="setting-label">
-                      <h3>向他人的邮箱发送消息</h3>
-                      <p>允许该用户使用 email 通道发送给非本人邮箱</p>
-                    </div>
-                    <div className="setting-control">
-                      <Switch
-                        checked={current.permissions.send_email_to_others}
-                        onChange={(v) =>
-                          manage(
-                            v ? 'allow_send_email_to_others' : 'disallow_send_email_to_others',
-                            v ? '已开启：可发送给他人邮箱' : '已关闭：仅可发送给本人邮箱',
-                          )
-                        }
-                        label={current.permissions.send_email_to_others ? '已开启' : '已关闭'}
-                      />
-                    </div>
+                <div className="setting-row">
+                  <div className="setting-label">
+                    <h3>保存消息正文</h3>
+                    <p>关闭后该用户的消息不落库，仅进行投递</p>
                   </div>
-                  <div className="setting-row">
-                    <div className="setting-label">
-                      <h3>保存消息正文</h3>
-                      <p>关闭后该用户的消息不落库，仅进行投递</p>
-                    </div>
-                    <div className="setting-control">
-                      <Switch
-                        checked={current.permissions.save_message}
-                        onChange={(v) => manage(v ? 'allow_save_message' : 'disallow_save_message', v ? '已开启：保存消息' : '已关闭：不保存消息')}
-                        label={current.permissions.save_message ? '已开启' : '已关闭'}
-                      />
-                    </div>
+                  <div className="setting-control">
+                    <Switch
+                      checked={current.permissions.save_message}
+                      onChange={(v) => manage(v ? 'allow_save_message' : 'disallow_save_message', v ? '已开启：保存消息' : '已关闭：不保存消息')}
+                      label={current.permissions.save_message ? '已开启' : '已关闭'}
+                    />
                   </div>
                 </div>
-              </section>
-            )}
+              </div>
+            </section>
 
-            {!current.deleted_at && (
-              <section className="panel">
-                <div className="panel-title">
-                  <div className="panel-title-copy">
-                    <h2>第三方登录</h2>
-                    <p>该用户已绑定的 OAuth2 账户</p>
+            <section className="panel">
+              <div className="panel-title">
+                <div className="panel-title-copy">
+                  <h2>第三方登录</h2>
+                  <p>该用户已绑定的 OAuth2 账户</p>
+                </div>
+              </div>
+              <div className="panel-body">
+                {oauthQ.isLoading ? (
+                  <SkeletonRows rows={2} />
+                ) : oauthQ.isError ? (
+                  <Alert tone="error">加载失败：{errMessage(oauthQ.error)}</Alert>
+                ) : (oauthQ.data?.items.length ?? 0) === 0 ? (
+                  <p className="small muted">该用户尚未绑定第三方登录。</p>
+                ) : (
+                  <div className="kv">
+                    {oauthQ.data?.items.map((b) => (
+                      <div className="kv-row" key={b.provider}>
+                        <dt>{b.display_name || b.provider}</dt>
+                        <dd className="row-inline">
+                          <span className="mono small">{b.oauth_id}</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => unbindOAuth(b.provider, b.display_name || b.provider)}
+                          >
+                            解绑
+                          </button>
+                        </dd>
+                      </div>
+                    ))}
                   </div>
-                </div>
-                <div className="panel-body">
-                  {oauthQ.isLoading ? (
-                    <SkeletonRows rows={2} />
-                  ) : oauthQ.isError ? (
-                    <Alert tone="error">加载失败：{errMessage(oauthQ.error)}</Alert>
-                  ) : (oauthQ.data?.items.length ?? 0) === 0 ? (
-                    <p className="small muted">该用户尚未绑定第三方登录。</p>
-                  ) : (
-                    <div className="kv">
-                      {oauthQ.data?.items.map((b) => (
-                        <div className="kv-row" key={b.provider}>
-                          <dt>{b.display_name || b.provider}</dt>
-                          <dd className="row-inline">
-                            <span className="mono small">{b.oauth_id}</span>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => unbindOAuth(b.provider, b.display_name || b.provider)}
-                            >
-                              解绑
-                            </button>
-                          </dd>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <p className="small muted" style={{ marginTop: 10 }}>
-                    绑定由用户本人在「我的 → 安全」页面完成；管理员只能查看与解绑。
-                  </p>
-                </div>
-              </section>
-            )}
+                )}
+                <p className="small muted" style={{ marginTop: 10 }}>
+                  绑定由用户本人在「我的 → 安全」页面完成；管理员只能查看与解绑。
+                </p>
+              </div>
+            </section>
           </>
         )}
       </div>

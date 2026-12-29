@@ -1,15 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OptionsService } from '../options/options.service';
-import { ChannelsService } from '../channels/channels.service';
 import { DeliveryService } from './delivery.service';
 import { ApiError } from '../../common/errors';
 import { decrypt } from '../../common/crypto';
-import { consumeRateLimit } from '../../common/rate-limit';
 import type { PushMessage } from '../../channels/adapter.interface';
 
-/** 与 email.adapter validateConfig 一致的邮箱格式判定（D-08 收件人识别）。 */
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export interface PushInput {
   title?: string;
@@ -28,14 +24,11 @@ export interface PushInput {
 
 @Injectable()
 export class PushService {
-  /** D-08 审计：记录向他人邮箱发信的发送者/收件人/通道/时间与结果。 */
-  private readonly audit = new Logger('EmailAudit');
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly options: OptionsService,
     private readonly delivery: DeliveryService,
-    private readonly channels: ChannelsService,
   ) {}
 
   /** External push: /push/:username. Token semantics per FEATURE_MATRIX F. */
@@ -80,39 +73,6 @@ export class PushService {
     const renderMode = this.normalizeRenderMode(input.render_mode);
     const isAsync = input.async === 'true';
 
-    // D-08 收件人模式：目标通道为 email 且 to 为邮箱地址时，to 作为收件人
-    // （overrideTo），通道选择即 channel/默认通道；其余情况 to 仍是通道选择器。
-    // 门控与限流在发送前执行，返回规范错误信封，不依赖适配器 success:false。
-    let overrideTo: string | undefined;
-    let effectiveTo = to || channelName;
-    const trimmedTo = to.trim();
-    if (trimmedTo && EMAIL_RE.test(trimmedTo) && channelRow?.type === 'email') {
-      overrideTo = trimmedTo;
-      effectiveTo = channelName;
-      const bound = (this.channels.decryptConfig(channelRow.config).account_id ?? '').trim();
-      const isOther = overrideTo !== bound;
-      const now = () => new Date().toISOString();
-      if (isOther && !user.allowSendEmailToOthers) {
-        this.audit.warn(
-          `deny sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} reason=permission time=${now()}`,
-        );
-        throw new ApiError('FORBIDDEN', '管理员未允许向他人邮箱发送邮件');
-      }
-      if (isOther) {
-        // 更严限流：按发送者（而非 IP）计桶，防获授权账号滥发。
-        const retryAfter = consumeRateLimit('emailToOthers', `user:${user.id}`);
-        if (retryAfter !== null) {
-          this.audit.warn(
-            `deny sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} reason=rate_limited retry_after=${retryAfter}s time=${now()}`,
-          );
-          throw new ApiError('RATE_LIMITED', `向他人邮箱发信过于频繁，请 ${retryAfter} 秒后再试`);
-        }
-      }
-      this.audit.log(
-        `send sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} to_others=${isOther} time=${now()}`,
-      );
-    }
-
     const message: PushMessage = {
       ...(input.title ? { title: input.title } : {}),
       ...(description !== undefined ? { description } : {}),
@@ -121,23 +81,16 @@ export class PushService {
       renderMode,
     };
 
-    const outcome = await this.delivery.send({
+    const outcome = await this.delivery.sendSelected({
       ownerId: user.id,
       username: user.username,
       allowSendEmailToOthers: user.allowSendEmailToOthers,
       allowSaveMessage: user.allowSaveMessage,
       message,
-      to: effectiveTo,
-      overrideTo,
+      to: channelName,
       async: isAsync,
       persist: user.allowSaveMessage && this.options.getBool('MessagePersistenceEnabled'),
-    });
-
-    if (overrideTo) {
-      this.audit.log(
-        `result sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} status=${outcome.status} time=${new Date().toISOString()}`,
-      );
-    }
+    }, channelRow, to);
 
     return {
       success: outcome.status !== 'failed',

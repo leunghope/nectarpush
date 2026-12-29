@@ -1,3 +1,5 @@
+import { useSendMessage } from '@/hooks/sendMessage';
+import { useBriefChannels } from '@/hooks/channels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,15 +9,12 @@ import { errMessage } from '@/lib/errors';
 import { RENDER_MODE_LABEL, formatRelative } from '@/lib/format';
 import { useDocumentTitle } from '@/hooks/misc';
 import { useSseContext } from '@/components/layout/SseProvider';
-import { toast } from '@/stores/ui';
 import type {
   Channel,
-  ChannelListData,
   MessagePageData,
   MessageStatus,
   MessageSummary,
   RenderMode,
-  SendResultData,
 } from '@nectarpush/shared';
 import { PageHead, Alert, Empty, SkeletonRows } from '@/components/ui/Feedback';
 import { Field, Switch, Segmented } from '@/components/ui/Field';
@@ -48,13 +47,11 @@ function useCount(status: MessageStatus | undefined, since: string) {
 
 export function WorkbenchPage() {
   useDocumentTitle('工作台');
+  const deliver = useSendMessage();
   const qc = useQueryClient();
   const { subscribe, status: sseStatus } = useSseContext();
 
-  const channelsQ = useQuery({
-    queryKey: ['channels', 'all'],
-    queryFn: () => call<ChannelListData>(api.GET('/api/channels', { params: { query: { brief: true } } })),
-  });
+  const channelsQ = useBriefChannels();
   const channels: Channel[] = channelsQ.data?.items ?? [];
 
   const recentQ = useQuery({
@@ -127,12 +124,9 @@ export function WorkbenchPage() {
     }
     setBusy(true);
     try {
-      const data = await call<SendResultData>(api.POST('/api/messages', {
+      await deliver(api.POST('/api/messages', {
         body: { channel, title: title || undefined, content: content || undefined, to: to || undefined, render_mode: renderMode, async: isAsync },
       }));
-      toast.success(isAsync ? '已提交异步发送' : '消息已发送');
-      qc.invalidateQueries({ queryKey: ['messages'] });
-      qc.invalidateQueries({ queryKey: ['message', data.uuid] });
       setTitle('');
       setContent('');
       setTo('');
@@ -142,7 +136,7 @@ export function WorkbenchPage() {
     } finally {
       setBusy(false);
     }
-  }, [channel, content, title, to, renderMode, isAsync, qc]);
+  }, [channel, content, title, to, renderMode, isAsync, deliver]);
 
   // ⌘ ↵ / Ctrl ↵ sends from within the composer.
   function onComposerKeyDown(e: React.KeyboardEvent) {

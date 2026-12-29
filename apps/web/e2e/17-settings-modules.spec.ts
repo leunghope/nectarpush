@@ -1,11 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { screenshotOptions } from './evidence';
 import { ROOT_STATE } from './helpers';
-
-const SCREENSHOT_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshots/settings-modules');
-const SIDEBAR_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshots/sidebar');
-const OAUTH_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshots/oauth2-chevron');
 
 /**
  * 17 — 需求②③④：系统设置按模块独立保存 + 每模块可折叠；OAuth2 展开箭头贴行最右
@@ -73,7 +68,7 @@ test('17a 设置模块独立保存：改谁亮谁，保存 A 不冲掉 B 的未�
     }
 
     // 截图证据（浅 / 深）：先把 sticky 侧栏与固定顶栏改为静态，避免整页截图里重复出现
-    mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    const smtpPort = page.locator('section#smtp input[type=number]:visible');
     await page.addStyleTag({
       content:
         '.rail { position: static !important; height: auto !important; }' +
@@ -82,10 +77,10 @@ test('17a 设置模块独立保存：改谁亮谁，保存 A 不冲掉 B 的未�
     });
     await page.getByRole('button', { name: '切换到明亮主题' }).click();
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'settings-light.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('settings-modules/settings-light.png', [smtpPort]), fullPage: true });
     await page.getByRole('button', { name: '切换到暗色主题' }).click();
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'settings-dark.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('settings-modules/settings-dark.png', [smtpPort]), fullPage: true });
 
     // 折叠态证据：收起中间几个模块，看手风琴结构
     await page.getByRole('button', { name: '切换到明亮主题' }).click();
@@ -94,10 +89,10 @@ test('17a 设置模块独立保存：改谁亮谁，保存 A 不冲掉 B 的未�
       await page.getByTestId(`settings-toggle-${id}`).click();
     }
     await page.waitForTimeout(250);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'settings-collapsed-light.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('settings-modules/settings-collapsed-light.png', [smtpPort]), fullPage: true });
     await page.getByRole('button', { name: '切换到暗色主题' }).click();
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(SCREENSHOT_DIR, 'settings-collapsed-dark.png'), fullPage: true });
+    await page.screenshot({ ...screenshotOptions('settings-modules/settings-collapsed-dark.png', [smtpPort]), fullPage: true });
   } finally {
     // 还原：站点名称与邮箱验证开关
     await page.request.patch('/api/options', { data: { key: 'SystemName', value: originalName } });
@@ -111,13 +106,12 @@ test('17b 侧栏分组顺序：管理在最下方，账户在它上面', async (
   const labels = (await page.locator('.rail-nav .nav-label').allInnerTexts()).map((s) => s.trim());
   expect(labels).toEqual(['工作', '连接', '账户', '管理']);
 
-  mkdirSync(SIDEBAR_DIR, { recursive: true });
   await page.getByRole('button', { name: '切换到明亮主题' }).click();
   await page.waitForTimeout(300);
-  await page.locator('.rail').screenshot({ path: join(SIDEBAR_DIR, 'sidebar-light.png') });
+  await page.locator('.rail').screenshot(screenshotOptions('sidebar/sidebar-light.png'));
   await page.getByRole('button', { name: '切换到暗色主题' }).click();
   await page.waitForTimeout(300);
-  await page.locator('.rail').screenshot({ path: join(SIDEBAR_DIR, 'sidebar-dark.png') });
+  await page.locator('.rail').screenshot(screenshotOptions('sidebar/sidebar-dark.png'));
 });
 
 test('17c OAuth2 展开箭头贴最右且垂直居中', async ({ page }) => {
@@ -159,13 +153,12 @@ test('17c OAuth2 展开箭头贴最右且垂直居中', async ({ page }) => {
     await expect(head.locator('.oauth-provider-chevron')).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByLabel(/发现端点（OIDC）/).first()).toBeVisible();
 
-    mkdirSync(OAUTH_DIR, { recursive: true });
     await page.getByRole('button', { name: '切换到明亮主题' }).click();
     await page.waitForTimeout(300);
-    await page.locator('section#oauth').screenshot({ path: join(OAUTH_DIR, 'oauth-light.png') });
+    await page.locator('section#oauth').screenshot(screenshotOptions('oauth2-chevron/oauth-light.png'));
     await page.getByRole('button', { name: '切换到暗色主题' }).click();
     await page.waitForTimeout(300);
-    await page.locator('section#oauth').screenshot({ path: join(OAUTH_DIR, 'oauth-dark.png') });
+    await page.locator('section#oauth').screenshot(screenshotOptions('oauth2-chevron/oauth-dark.png'));
   } finally {
     await patchOption(page, 'OAuth2Providers', '[]');
   }

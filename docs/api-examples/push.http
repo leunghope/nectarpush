@@ -37,13 +37,13 @@ Content-Type: application/json
   "config": {"secret": "123456:ABC-DEF...", "account_id": "-1001234567890"}
 }
 
-### 新建自定义通道（JSON 模板）
+### 新建出站 Webhook 通道（JSON 模板）
 POST {{host}}/api/channels
 Content-Type: application/json
 
 {
-  "name": "my-custom",
-  "type": "custom",
+  "name": "my-webhook",
+  "type": "webhook",
   "config": {
     "url": "https://example.com/hook",
     "other": "{\"text\": \"$title $description\", \"body\": \"$content\"}"

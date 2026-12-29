@@ -1,7 +1,8 @@
+import type { Channel } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OptionsService } from '../options/options.service';
-import { DeliveryService, SendParams } from '../push/delivery.service';
+import { DeliveryService, EMAIL_RE, SendParams } from '../push/delivery.service';
 import { ApiError } from '../../common/errors';
 import type { PushMessage } from '../../channels/adapter.interface';
 
@@ -71,19 +72,17 @@ export class MessagesService {
     return this.detailView(row, row.deliveries);
   }
 
-  async byUuid(uuid: string) {
-    const row = await this.prisma.message.findUnique({
-      where: { uuid },
-      include: { deliveries: { orderBy: { id: 'asc' } } },
-    });
+  async statusByUuid(uuid: string) {
+    const row = await this.prisma.message.findUnique({ where: { uuid }, select: { uuid: true, status: true } });
     if (!row) throw new ApiError('NOT_FOUND', '消息不存在');
-    return this.detailView(row, row.deliveries);
+    return row;
   }
 
   /** Console send: POST /api/messages (channel is a name). */
   async send(
     user: { id: number; username: string; allowSendEmailToOthers: boolean; allowSaveMessage: boolean; defaultChannel: string | null },
     body: { channel: string; title?: string; description?: string; content?: string; url?: string; to?: string; render_mode?: string; async?: boolean },
+    pinned?: Channel,
   ) {
     const persist = user.allowSaveMessage && this.options.getBool('MessagePersistenceEnabled');
     const message: PushMessage = {
@@ -99,11 +98,15 @@ export class MessagesService {
       allowSendEmailToOthers: user.allowSendEmailToOthers,
       allowSaveMessage: user.allowSaveMessage,
       message,
-      to: body.to?.trim() || body.channel,
+      to: body.channel,
       async: Boolean(body.async),
       persist,
     };
-    const outcome = await this.delivery.send(params);
+    const to = body.to?.trim() ?? '';
+    const channel = pinned ?? (EMAIL_RE.test(to)
+      ? await this.prisma.channel.findFirst({ where: { ownerId: user.id, name: body.channel } })
+      : null);
+    const outcome = await this.delivery.sendSelected(params, channel, to, !!pinned);
     return { uuid: outcome.uuid, status: outcome.status, message: outcome.message };
   }
 
@@ -112,6 +115,12 @@ export class MessagesService {
     if (!row) throw new ApiError('NOT_FOUND', '消息不存在');
     const user = await this.prisma.user.findUnique({ where: { id: ownerId } });
     if (!user) throw new ApiError('USER_NOT_FOUND', '用户不存在');
+    const recipient = row.channelType === 'email' && row.to && EMAIL_RE.test(row.to) && row.to !== row.channelName;
+    const single = !row.to || row.to === row.channelName || recipient;
+    const pinned = single && row.channelId
+      ? await this.prisma.channel.findFirst({ where: { id: row.channelId, ownerId } })
+      : null;
+    if (single && !pinned) throw new ApiError('CHANNEL_NOT_FOUND', '原通道已删除，无法重新发送');
     return this.send(
       {
         id: user.id,
@@ -121,7 +130,7 @@ export class MessagesService {
         defaultChannel: user.defaultChannel,
       },
       {
-        channel: row.channelName,
+        channel: pinned?.name ?? row.channelName,
         ...(row.title ? { title: row.title } : {}),
         ...(row.description ? { description: row.description } : {}),
         ...(row.content ? { content: row.content } : {}),
@@ -129,6 +138,7 @@ export class MessagesService {
         ...(row.to && row.to !== row.channelName ? { to: row.to } : {}),
         render_mode: row.renderMode,
       },
+      pinned ?? undefined,
     );
   }
 
@@ -153,6 +163,7 @@ export class MessagesService {
 
   /** GET /api/messages/:uuid (public branch) — shareable read-only view (D-04). */
   async publicByUuid(uuid: string) {
+    if (!this.options.getBool('MessageRenderEnabled')) throw new ApiError('NOT_FOUND', '消息不存在');
     const row = await this.prisma.message.findUnique({ where: { uuid } });
     if (!row) throw new ApiError('NOT_FOUND', '消息不存在');
     return {
@@ -243,12 +254,16 @@ export class MessagesService {
       async: false,
       persist: true,
     };
-    await this.delivery.retryDeliveries(id, params, failed);
+    const claimed = await this.delivery.retryDeliveries(id, params, failed);
+    if (!claimed.length) return this.detail(ownerId, id);
 
     const all = await this.prisma.messageDelivery.findMany({
       where: { messageId: id },
       orderBy: { id: 'asc' },
     });
+    if (all.some((d) => d.status === 'pending' && failed.some((f) => f.id === d.id))) {
+      return this.detail(ownerId, id);
+    }
     const ok = all.filter((d) => d.status === 'success').length;
     const status = ok === 0 ? 'failed' : ok === all.length ? 'success' : 'partial';
     const updated = await this.prisma.message.update({ where: { id }, data: { status } });

@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+import { expirySweep } from '../../common/expiry';
 import nodemailer from 'nodemailer';
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -32,6 +34,7 @@ export interface OAuthStatePayload {
 export class AuthService {
   private readonly logger = new Logger('Auth');
   private readonly oauthStates = new Map<string, OAuthStatePayload>();
+  private readonly sweep = expirySweep(this.oauthStates, (entry) => entry.expiresAt);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -114,7 +117,7 @@ export class AuthService {
   }
 
   private async sendEmailCode(email: string, purpose: 'register' | 'change_email') {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(randomInt(100000, 1000000));
     await this.prisma.emailCode.create({
       data: {
         email,
@@ -151,11 +154,11 @@ export class AuthService {
           '蜂鸟推送密码重置',
           `请点击链接重置密码（30 分钟内有效）：\n${link}\n如非本人操作请忽略本邮件。`,
         );
-      } catch (e) {
+      } catch {
         // Q-04 / AC-004: a missing or broken SMTP service must not turn into a
         // distinguishable response for registered accounts. Log and keep the
         // same generic success envelope as the unregistered branch.
-        this.logger.warn(`password reset email dispatch failed: ${(e as Error).message}`);
+        this.logger.warn('password reset email dispatch failed');
       }
     }
     return { sent: true };
@@ -178,17 +181,20 @@ export class AuthService {
     if (!row || row.expiresAt < new Date()) {
       throw new ApiError('VALIDATION_FAILED', '重置链接无效或已过期');
     }
-    await this.prisma.emailCode.update({ where: { id: row.id }, data: { used: true } });
-    const user = await this.prisma.user.findFirst({ where: { email: input.email, deletedAt: null } });
-    if (!user) throw new ApiError('USER_NOT_FOUND', '用户不存在');
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        passwordHash: hashPassword(input.new_password),
-        mustChangePassword: false, // D-06: 用户刚自设密码，无需再强制改密
-        sessionsRevokedAt: new Date(), // old sessions die (contract: 旧会话失效)
-      },
+    const passwordHash = hashPassword(input.new_password);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.emailCode.updateMany({
+        where: { id: row.id, used: false, expiresAt: { gte: new Date() } },
+        data: { used: true },
+      });
+      if (!claim.count) throw new ApiError('VALIDATION_FAILED', '重置链接无效或已过期');
+      return tx.user.updateMany({
+        where: { email: input.email, deletedAt: null },
+        data: { passwordHash, mustChangePassword: false, sessionsRevokedAt: new Date() },
+      });
     });
+    // 原账号已不存在时仍消费链接，数据库写入失败则整笔回滚。
+    if (!updated.count) throw new ApiError('USER_NOT_FOUND', '用户不存在');
     // D-06: 只回成功，不返回任何明文密码
     return { message: '密码已重置' };
   }
@@ -228,6 +234,7 @@ export class AuthService {
     redirectUri: string,
     opts: { mode?: 'login' | 'bind'; userId?: number } = {},
   ): { url: string; state: string } {
+    this.sweep(Date.now());
     const state = randomToken(12);
     this.oauthStates.set(state, {
       expiresAt: Date.now() + 10 * 60 * 1000,
@@ -393,7 +400,11 @@ export class AuthService {
     if (!row || row.code !== code || row.expiresAt < new Date()) {
       throw new ApiError('VALIDATION_FAILED', '验证码无效或已过期');
     }
-    await this.prisma.emailCode.update({ where: { id: row.id }, data: { used: true } });
+    const claim = await this.prisma.emailCode.updateMany({
+      where: { id: row.id, used: false, expiresAt: { gte: new Date() } },
+      data: { used: true },
+    });
+    if (!claim.count) throw new ApiError('VALIDATION_FAILED', '验证码无效或已过期');
   }
 
   private async checkTurnstile(token?: string) {
@@ -411,8 +422,8 @@ export class AuthService {
       });
       const json = (await res.json()) as { success?: boolean };
       if (!json.success) throw new Error('verify failed');
-    } catch (e) {
-      this.logger.warn(`turnstile verify failed: ${(e as Error).message}`);
+    } catch {
+      this.logger.warn('turnstile verify failed');
       throw new ApiError('VALIDATION_FAILED', '人机验证失败，请重试');
     }
   }
@@ -420,18 +431,19 @@ export class AuthService {
   private async sendEmail(to: string, subject: string, text: string) {
     const smtp = getSmtpOptions();
     if (!smtp?.host) throw new ApiError('SMTP_NOT_CONFIGURED', '邮件服务未配置');
-    const transport = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.port === 465,
-      auth: { user: smtp.account, pass: smtp.token },
-      connectionTimeout: 10_000,
-    });
     try {
+      const transport = nodemailer.createTransport({
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.port === 465,
+        auth: { user: smtp.account, pass: smtp.token },
+        connectionTimeout: 10_000,
+      });
       await transport.sendMail({ from: smtp.account, to, subject, text });
-    } catch (e) {
-      this.logger.error(`send email failed: ${(e as Error).message}`);
-      throw new ApiError('SMTP_NOT_CONFIGURED', `邮件发送失败：${(e as Error).message}`);
+    } catch {
+      // 服务商错误可能包含收件人、服务器地址或认证信息。
+      this.logger.error('authentication email dispatch failed');
+      throw new ApiError('SMTP_NOT_CONFIGURED', '邮件发送失败：请稍后重试或联系管理员');
     }
   }
 }

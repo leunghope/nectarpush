@@ -1,0 +1,18 @@
+# public group — T2.6 restored after the five handlers stopped being 501 stubs.
+#
+# The five GETs are login-free and hit on SPA first paint. Node and Go read the
+# same Option rows (/tmp/np-baseline.db): SystemName/SiteEnglishName/SiteIcon are
+# set, About/Notice/Footer/Turnstile* are absent and must fall back to the Node
+# defaults ("" / "false").
+#
+# /api/health and /api/version are pinned here as well (their dedicated group is
+# health.txt): health masks uptime_seconds because each process measures from its
+# own start, version must be {version:"0.2.0", commit:null} when APP_VERSION,
+# npm_package_version and GIT_COMMIT are all unset.
+GET /api/public/about
+GET /api/public/announcement
+GET /api/public/footer
+GET /api/public/branding
+GET /api/public/turnstile-sitekey
+GET /api/health #mask:uptime_seconds
+GET /api/version

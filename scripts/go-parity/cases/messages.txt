@@ -1,0 +1,160 @@
+# messages group — T3.3 (messages module): the 10 message endpoints.
+#
+#   # full coverage run (fixture below)
+#   NP_PARITY_NODE_PORT=3201 NP_PARITY_GO_PORT=3301 \
+#     bash scripts/go-http-parity.sh /tmp/np-messages-fixture.db messages
+#
+#   # literal acceptance run on the shared seed db (see "DEGRADED RUN" below)
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3201 NP_PARITY_GO_PORT=3301 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db messages
+#
+# FIXTURE (/tmp/np-messages-fixture.db, recipe in
+# docs/qa-evidence/go-migration/t3.3-run.txt §2) is a copy of the seed db with
+#   * root.mustChangePassword = 0 (so guarded routes are reachable; the seeded
+#     root is mustChangePassword=1 and answers 403 PASSWORD_CHANGE_REQUIRED on
+#     every guarded route),
+#   * channel 1 parity-none (type none, enabled), 2 parity-off (type none,
+#     disabled), 3 parity-group (type group, enabled, config {"other":"1"}),
+#     4 parity-custom (type custom, enabled — historical channel type, no adapter
+#     on either side),
+#   * Message ids 1..7 with FIXED uuids 1111…/2222…/…/7777… (32 hex) and FIXED
+#     createdAt values 1764000000000..6000, covering the pending / failed /
+#     success states plus the email-override, group, disabled-channel and
+#     deleted-channel retry branches,
+#   * one MessageDelivery row per message 2..7.
+# Because both sides read the same rows, ids, uuids, created_at and latency_ms
+# of the FIXED rows must match character for character — they are NOT masked.
+# Only values the server generates during the run (send/resend uuids, their
+# created_at, and re-measured latency_ms) are masked.
+#
+# DEGRADED RUN on /tmp/np-seed.db: that db has mustChangePassword=1 and no
+# channels, so the authenticated cases answer 403 PASSWORD_CHANGE_REQUIRED,
+# the public cases answer 404 NOT_FOUND (no rows) and the send cases never run.
+# Both backends still answer identically, so the file stays 0-diff there too;
+# this is documented rather than avoided because the acceptance command names
+# the seed db.
+#
+# Rate budget: one /api/auth/login (critical bucket 20/20min); everything else
+# is /api/messages, which lives in the 300/min default bucket (~40 cases).
+#
+# KNOWN DEVIATIONS, deliberately NOT expressed as active cases
+# (docs/qa-evidence/go-migration/t3.3-run.txt §5):
+#   * a malformed message key (e.g. /api/messages/xyz) — Node answers 404 with
+#     the messages-specific text 消息不存在, Go's mux answers 资源不存在 (mux.go is
+#     outside this task's write scope).
+
+# ---------------------------------------------------------------------------
+# 1. anonymous access: three guarded routes answer 401, the two public uuid
+#    routes answer 200, an unknown uuid answers 404.
+# ---------------------------------------------------------------------------
+GET /api/messages
+GET /api/messages/1
+DELETE /api/messages
+POST /api/messages {"channel":"parity-none","title":"anon"}
+
+# public detail: no id/owner/channel/to/deliveries, createdAt is the ISO string
+# for 1764000000000 — asserted verbatim, this is the cross-language check of the
+# timestamp rendering and of the trimmed field set.
+GET /api/messages/11111111111111111111111111111111
+GET /api/messages/11111111111111111111111111111111/status
+GET /api/messages/ffffffffffffffffffffffffffffffff
+GET /api/messages/ffffffffffffffffffffffffffffffff/status
+
+# ---------------------------------------------------------------------------
+# 2. one login, reused by every authenticated case below (jar "m").
+# ---------------------------------------------------------------------------
+POST /api/auth/login {"username":"root","password":"123456"} #cookies:m
+
+# ---------------------------------------------------------------------------
+# 3. list: id DESC, default page_size 20, ceil total_pages, filters.
+# ---------------------------------------------------------------------------
+GET /api/messages #cookies:m
+GET /api/messages?page=2&page_size=2 #cookies:m
+GET /api/messages?page=3&page_size=2 #cookies:m
+GET /api/messages?page_size=100 #cookies:m
+GET /api/messages?status=failed #cookies:m
+GET /api/messages?channel=parity-none #cookies:m
+GET /api/messages?keyword=%E5%9B%BA%E5%AE%9A #cookies:m
+GET /api/messages?keyword=%E4%B8%8D%E5%AD%98%E5%9C%A8%E7%9A%84%E5%85%B3%E9%94%AE%E8%AF%8D #cookies:m
+
+# numeric-but-out-of-range paging: 422 VALIDATION_FAILED on both sides
+GET /api/messages?page=0 #cookies:m
+GET /api/messages?page_size=101 #cookies:m
+# Q-06: invalid numeric IDs or list parameters must retain the resource envelope.
+GET /api/messages?page_size=abc #cookies:m
+GET /api/messages?page=abc #cookies:m
+GET /api/messages?until=not-a-date #cookies:m
+GET /api/messages?since=0677-13-45T99:99:99Z #cookies:m
+GET /api/messages/204988590768121178658861755872051200 #cookies:m
+
+# ---------------------------------------------------------------------------
+# 4. detail by numeric id (guarded) — deliveries ascending, JSON fields exact.
+# ---------------------------------------------------------------------------
+GET /api/messages/1 #cookies:m
+GET /api/messages/2 #cookies:m
+GET /api/messages/999999 #cookies:m
+
+# ---------------------------------------------------------------------------
+# 5. update: pending and failed are editable, a delivered message is not.
+# ---------------------------------------------------------------------------
+PATCH /api/messages/1 {"title":"编辑后的标题","content":"# 已编辑","render_mode":"raw"} #cookies:m
+PATCH /api/messages/3 {"title":"不应生效"} #cookies:m
+PATCH /api/messages/999999 {"title":"x"} #cookies:m
+PATCH /api/messages/1 {"url":"nope"} #cookies:m
+PATCH /api/messages/1 {"render_mode":"html"} #cookies:m
+
+# ---------------------------------------------------------------------------
+# 6. resend (new row, new uuid) and retry (in place, same uuid).
+# ---------------------------------------------------------------------------
+POST /api/messages/2/resend #cookies:m #maskJson:.data.uuid
+POST /api/messages/2/retry #cookies:m #maskJson:.data.deliveries[].latency_ms
+# no failed rows / email override / group fan-out warning / disabled channel /
+# channel row gone (that row must stay untouched: status, error and latency)
+POST /api/messages/3/retry #cookies:m
+POST /api/messages/4/retry #cookies:m
+POST /api/messages/5/retry #cookies:m #maskJson:.data.deliveries[].latency_ms
+POST /api/messages/6/retry #cookies:m #maskJson:.data.deliveries[].latency_ms
+POST /api/messages/7/retry #cookies:m
+POST /api/messages/1/retry #cookies:m
+
+# ---------------------------------------------------------------------------
+# 7. send: success, unknown channel, disabled channel, validation branches.
+# ---------------------------------------------------------------------------
+POST /api/messages {"channel":"parity-none","title":"新消息","content":"# 新"} #cookies:m #maskJson:.data.uuid
+POST /api/messages {"channel":"nope","title":"x"} #cookies:m
+POST /api/messages {"channel":"parity-off","title":"x"} #cookies:m
+POST /api/messages {"channel":"parity-none","url":"nope"} #cookies:m
+POST /api/messages {"channel":"parity-none","render_mode":"html"} #cookies:m
+# legacy channel type custom: no adapter on either side (Node's registry has no
+# "custom" entry any more, Go's DefaultRegistry has email+none), so both answer
+# 200 with success:false and the same 不支持的通道类型：custom text. This is the
+# historical-value acceptance check for the send path.
+POST /api/messages {"channel":"parity-custom","title":"历史类型"} #cookies:m #maskJson:.data.uuid
+
+# ---------------------------------------------------------------------------
+# 8. list after the writes: 11 rows now (7 fixture + resend + 3 sends); the
+#    generated rows carry a random uuid and a wall-clock created_at, so both are
+#    masked for this case only.
+# ---------------------------------------------------------------------------
+GET /api/messages?page_size=100 #cookies:m #maskJson:.data.items[].uuid #maskJson:.data.items[].created_at
+
+# ---------------------------------------------------------------------------
+# 9. delete single, then clear-all branches.
+# ---------------------------------------------------------------------------
+DELETE /api/messages/2 #cookies:m
+GET /api/messages/2 #cookies:m
+DELETE /api/messages/999999 #cookies:m
+DELETE /api/messages?scope=bogus #cookies:m
+DELETE /api/messages?scope=own #cookies:m
+GET /api/messages #cookies:m
+POST /api/messages {"channel":"parity-none","title":"再发一条"} #cookies:m #maskJson:.data.uuid
+DELETE /api/messages?scope=all #cookies:m
+GET /api/messages #cookies:m
+
+# ---------------------------------------------------------------------------
+# 10. async send, deliberately LAST: the response is deterministic
+#     ({status:"async_pending"}), but the background goroutine flips the row to
+#     success on its own schedule, so no later case may observe it.
+# ---------------------------------------------------------------------------
+POST /api/messages {"channel":"parity-none","title":"异步","async":true} #cookies:m #maskJson:.data.uuid

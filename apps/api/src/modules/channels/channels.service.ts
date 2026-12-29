@@ -16,6 +16,15 @@ export interface ChannelView {
   created_at: string;
 }
 
+function validateChannelName(name: string, type: string) {
+  if (name === '@all' || name.includes('|')) {
+    throw new ApiError('CHANNEL_NAME_RESERVED', '通道名不能为 @all 或包含 |');
+  }
+  if (RESERVED_CHANNEL_NAMES.has(name) && type !== 'email') {
+    throw new ApiError('CHANNEL_NAME_RESERVED', '通道名 email 为保留名');
+  }
+}
+
 @Injectable()
 export class ChannelsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -140,9 +149,7 @@ export class ChannelsService {
   ) {
     const adapter = getAdapter(input.type);
     if (!adapter) throw new ApiError('VALIDATION_FAILED', `不支持的通道类型：${input.type}`);
-    if (RESERVED_CHANNEL_NAMES.has(input.name) && input.type !== 'email') {
-      throw new ApiError('CHANNEL_NAME_RESERVED', '通道名 email 为保留名');
-    }
+    validateChannelName(input.name, input.type);
     const dup = await this.prisma.channel.findFirst({ where: { ownerId, name: input.name } });
     if (dup) throw new ApiError('DUPLICATE_NAME', '名称已存在');
     const v = adapter.validateConfig(input.config);
@@ -195,9 +202,7 @@ export class ChannelsService {
     }
     const data: Record<string, unknown> = {};
     if (input.name && input.name !== row.name) {
-      if (RESERVED_CHANNEL_NAMES.has(input.name) && row.type !== 'email') {
-        throw new ApiError('CHANNEL_NAME_RESERVED', '通道名 email 为保留名');
-      }
+      validateChannelName(input.name, row.type);
       const dup = await this.prisma.channel.findFirst({ where: { ownerId, name: input.name } });
       if (dup) throw new ApiError('DUPLICATE_NAME', '名称已存在');
       data.name = input.name;
@@ -217,7 +222,15 @@ export class ChannelsService {
     if (input.token !== undefined) {
       data.accessToken = input.token ? encrypt(input.token) : null;
     }
-    const updated = await this.prisma.channel.update({ where: { id }, data });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const before = await tx.channel.findFirstOrThrow({ where: { id, ownerId } });
+      const saved = await tx.channel.update({ where: { id }, data });
+      if (saved.name !== before.name) {
+        await tx.user.updateMany({ where: { id: ownerId, defaultChannel: before.name }, data: { defaultChannel: saved.name } });
+        await tx.webhook.updateMany({ where: { ownerId, targetChannel: before.name }, data: { targetChannel: saved.name } });
+      }
+      return saved;
+    });
     return this.toView(updated);
   }
 
@@ -276,11 +289,32 @@ export class ChannelsService {
     return merged;
   }
 
+  /** Child channel ids of a group channel, de-duplicated, in config order. */
+  groupChildIds(channel: { type: string; config: string }): number[] {
+    if (channel.type !== 'group') return [];
+    const ids = (this.decryptConfig(channel.config).other ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map(Number)
+      .filter((n) => Number.isFinite(n));
+    return [...new Set(ids)];
+  }
+
   async remove(ownerId: number, id: number) {
-    const row = await this.prisma.channel.findFirst({ where: { id, ownerId } });
-    if (!row) throw new ApiError('CHANNEL_NOT_FOUND', '渠道不存在');
-    await this.prisma.channel.delete({ where: { id } });
-    return { deleted: id };
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.channel.findFirst({ where: { id, ownerId } });
+      if (!row) throw new ApiError('CHANNEL_NOT_FOUND', '渠道不存在');
+      const name = row.name;
+      const groups = await tx.channel.findMany({ where: { ownerId, type: 'group' }, select: { config: true, type: true } });
+      if (await tx.user.count({ where: { id: ownerId, defaultChannel: name } }) ||
+          await tx.webhook.count({ where: { ownerId, targetChannel: name } }) ||
+          groups.some((g) => this.groupChildIds(g).includes(id))) {
+        throw new ApiError('VALIDATION_FAILED', '请先解除默认通道、Webhook 或群组引用');
+      }
+      await tx.channel.delete({ where: { id } });
+      return { deleted: id };
+    });
   }
 
   async verifyToken(ownerId: number, channelName: string, token: string): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { queryClient } from '@/api/queryClient';
 import { create } from 'zustand';
 import type { User } from '@nectarpush/shared';
 
@@ -10,15 +11,23 @@ type AuthStore = {
   patchUser: (user: User) => void;
   markPasswordChangeRequired: () => void;
   markAnonymous: () => void;
-  setLoading: () => void;
 };
 
-export const useAuthStore = create<AuthStore>((set) => ({
+export const useAuthStore = create<AuthStore>((set, get) => ({
   status: 'loading',
   user: null,
-  setAuthenticated: (user) => set({ status: 'authenticated', user }),
+  setAuthenticated: (user) => {
+    const previous = get().user;
+    if (previous && previous.id !== user.id) queryClient.clear();
+    set({ status: 'authenticated', user });
+  },
   patchUser: (user) => set({ user }),
-  markPasswordChangeRequired: () => set({ status: 'must_change_password' }),
-  markAnonymous: () => set({ status: 'anonymous', user: null }),
-  setLoading: () => set({ status: 'loading' }),
+  markPasswordChangeRequired: () => {
+    queryClient.clear();
+    set({ status: 'must_change_password' });
+  },
+  markAnonymous: () => {
+    queryClient.clear();
+    set({ status: 'anonymous', user: null });
+  },
 }));

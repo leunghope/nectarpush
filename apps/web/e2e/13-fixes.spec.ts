@@ -124,6 +124,19 @@ test('13c Webhook 提取规则可增删并保存为键值对', async ({ page }) 
       repo: 'repository.full_name',
     });
     expect(created.construct_rule.title).toBe('⭐ 新 Star：$repo');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/webhooks');
+    const row = page.getByRole('row').filter({ hasText: webhookName });
+    const dialog = page.getByRole('dialog', { name: '删除 Webhook' });
+    await row.getByRole('button', { name: '删除' }).click();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: '删除' }).click();
+    await dialog.getByRole('button', { name: '删除' }).click();
+    await expect(page.getByText('Webhook 已删除')).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expect((await page.request.get('/api/webhooks/' + created.id)).status()).toBe(404);
   } finally {
     const list = await (await page.request.get('/api/webhooks')).json();
     for (const w of list.data.items as { id: number; name: string }[]) {
@@ -261,4 +274,65 @@ test.describe('匿名访问：登录页第三方登录按钮', () => {
       await admin.dispose();
     }
   });
+});
+
+test('13g 邮件替身：中英混排邮件走 quoted-printable，解码不乱码且行首点被还原', async ({ page }) => {
+  const smtp = await startSmtpCatcher();
+  const options = (await (await page.request.get('/api/options')).json()).data.items as {
+    key: string;
+    value: string;
+  }[];
+  const previous = (key: string) => options.find((o) => o.key === key)?.value ?? '';
+  const restore = ['SMTPServer', 'SMTPAccount', 'SMTPToken', 'SMTPPort'].map(
+    (key) => [key, previous(key)] as const,
+  );
+  await setOption(page.request, 'SMTPServer', '127.0.0.1');
+  await setOption(page.request, 'SMTPAccount', 'qa@example.com');
+  await setOption(page.request, 'SMTPToken', 'qa-pass');
+  await setOption(page.request, 'SMTPPort', String(smtp.port));
+
+  // Latin-heavy with a few Han characters: nodemailer measures the non-Latin
+  // ratio and picks quoted-printable for this shape (a Han-heavy body goes
+  // base64), so this case keeps the QP branch alive instead of untested.
+  const asciiLine = 'Deployment finished. Service is healthy. Build 20261125 ok, all gates passed.';
+  const dotLine = '.leading dot must survive dot-stuffing';
+  const hanLine = '部署完成，服务健康。';
+  const content = [asciiLine, dotLine, hanLine].join('\n');
+
+  const channelRes = await page.request.post('/api/channels', {
+    data: { type: 'email', name: 'e2e-qp', config: { account_id: 'e2e-qp@example.com' }, enabled: true },
+  });
+  expect(channelRes.ok(), await channelRes.text()).toBeTruthy();
+  const channel = (await channelRes.json()).data as { id: number };
+
+  try {
+    const token = (await (await page.request.post('/api/me/token')).json()).data.token as string;
+    const endpoint = (await (await page.request.get('/api/me/push')).json()).data
+      .push_endpoint as string;
+    const push = await page.request.post(endpoint, {
+      data: { channel: 'e2e-qp', title: 'Mixed encoding probe', content, token },
+    });
+    expect(push.ok(), await push.text()).toBeTruthy();
+
+    const mail = await smtp.waitForMessage(0);
+    expect(mail.to).toEqual(['e2e-qp@example.com']);
+    // The transfer encoding is what makes this a regression test for TD-08: if
+    // nodemailer ever switches to base64 here the assertions below would still
+    // pass through the base64 branch and silently stop covering QP.
+    expect(mail.raw.toLowerCase()).toContain('content-transfer-encoding: quoted-printable');
+    // The long ASCII line exceeds the 76-character QP limit, so the transport
+    // emits a soft line break: the decoder must strip it instead of leaving a
+    // stray "=" (or a stray ``) in the middle of a sentence.
+    expect(mail.raw).toContain('=\r\n');
+    expect(mail.text).not.toContain('passed.=');
+    expect(mail.text).toContain(asciiLine);
+    expect(mail.text).toContain(hanLine);
+    expect(mail.text).toContain(dotLine);
+    expect(mail.text).not.toContain('éƒ¨');
+    expect(mail.text).not.toContain('..leading dot');
+  } finally {
+    await page.request.delete(`/api/channels/${channel.id}`);
+    for (const [key, value] of restore) await setOption(page.request, key, value);
+    await smtp.close();
+  }
 });

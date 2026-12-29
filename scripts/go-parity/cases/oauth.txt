@@ -1,0 +1,47 @@
+# oauth group — T3.5 callable surface (providers / start / callback).
+#
+# 前置：
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db     # 若还没有 seed 库
+#   NP_PARITY_NODE_PORT=3212 NP_PARITY_GO_PORT=3312 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db oauth
+#
+# seed 库里没有 OAuth2Providers 行，配置取默认值 "[]"，因此这一组覆盖的是
+# 「未配置提供方」的公开行为；配置好提供方之后的跳转链路只能靠单测
+# （internal/modules/oauth/flow_test.go，用 httptest 假 OIDC 服务器）。
+#
+# 对拍脚本只比较 status / content-type / set-cookie 条数 / body，
+# **不比较 Location 头**（见 scripts/go-http-parity.sh 的 build_normalized），
+# 所以 302 的跳转目标是人工核对后写进
+# docs/qa-evidence/go-migration/t3.5-run.txt，而不是由这一组守住。
+
+# 1) 公开的 provider 列表：匿名可访问，未配置时是空数组（不是 404、不是 null）。
+GET /api/auth/oauth/providers
+
+# 2) 公开的列表接口重复请求一次，确认无状态、无会话副作用。
+GET /api/auth/oauth/providers
+
+# 3) start 未配置提供方：getProvider 抛 OAUTH_PROVIDER_NOT_CONFIGURED，
+#    走 403 JSON（两侧 body 逐字节比较，含 code 与中文文案）。
+GET /api/auth/oauth/github/start
+
+# 4) 同一个 start 用不同 provider id：文案里要带上请求的 id。
+GET /api/auth/oauth/github2/start
+
+# 5) callback 无 state：state_mismatch，302 跳回 /login?oauth_error=state_mismatch。
+#    Location 不参与比较，这里守的是 status + 空 body。
+GET /api/auth/oauth/github/callback?code=x&state=y
+
+# 6) callback 带 code、state 为空：仍是 302（空字符串算「提供了参数」，
+#    openapi.yaml 的 required 只要求出现，不要求非空）。
+#    注意：完全不带 code/state 的 callback 在 Go 侧会被契约校验挡成
+#    400 VALIDATION_FAILED（openapi.yaml 把 code/state 声明为 required），
+#    Node 侧因为控制器没有任何校验管道而返回 302——这是契约与 Node 既有
+#    实现的冲突，已在 docs/qa-evidence/go-migration/t3.5-run.txt 记录，
+#    不放进本组（放进去必然 diff，而 Go 侧行为才符合契约）。
+GET /api/auth/oauth/github/callback?code=x&state=
+
+# 7) me 模块的绑定入口仍是受保护路由：匿名必须 401，不能被 302 或 403 顶掉。
+GET /api/me/oauth/github/start
+
+# 8) me 模块的解绑入口同样受保护：匿名 401。
+DELETE /api/me/oauth/github

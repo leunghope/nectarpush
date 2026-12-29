@@ -1,0 +1,3 @@
+# 证据文件按原始字节入库。CRLF 在这些抓包里是内容的一部分（邮件的 QP 软换行
+# `=\r\n`、HTTP 头行尾），交给 core.autocrlf 规范化后证据与实测不一致，比对会误判。
+docs/qa-evidence/go-migration/** -text

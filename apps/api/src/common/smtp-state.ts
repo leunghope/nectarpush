@@ -1,5 +1,3 @@
-import { createHmac } from 'node:crypto';
-
 /** Holder for SMTP options loaded from Option table (set by OptionsService). */
 export interface SmtpOptions {
   host: string;

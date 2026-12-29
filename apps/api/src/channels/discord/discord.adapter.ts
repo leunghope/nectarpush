@@ -1,4 +1,4 @@
-import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, AdapterCtx, Capabilities, ConfigField } from '../adapter.interface';
+import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, Capabilities, ConfigField } from '../adapter.interface';
 import { caps, field, validateFields, httpPostJson, withLatency } from '../adapter.base';
 
 export class DiscordAdapter implements ChannelAdapter {

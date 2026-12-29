@@ -1,0 +1,23 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/db/schema.sql"
+    queries: "internal/db/queries"
+    gen:
+      go:
+        package: "db"
+        out: "internal/db"
+        # Emit the Querier interface (querier.go) so callers can depend on it.
+        emit_interface: true
+        # Prisma SQLite stores DateTime columns as INTEGER milliseconds (verified on the
+        # baseline DB: User.createdAt = 1794706399341, typeof = integer). Map DATETIME to
+        # int64 / sql.NullInt64 so Go never reads/writes time.Time, which would break
+        # cross-version data compatibility.
+        overrides:
+          - db_type: "DATETIME"
+            go_type: "int64"
+          - db_type: "DATETIME"
+            nullable: true
+            go_type:
+              import: "database/sql"
+              type: "NullInt64"

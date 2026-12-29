@@ -66,12 +66,6 @@ export function pushToClient(key: string, msg: PushMessage, htmlContent: string)
   return true;
 }
 
-export function listClientKeys(): string[] {
-  return [...connections.entries()]
-    .filter(([, e]) => e.socket.readyState === 1)
-    .map(([k]) => k);
-}
-
 /** Whether the live entry under `key` is exactly this socket (not a newer one). */
 export function isCurrentClient(key: string, socket: ClientEntry['socket']): boolean {
   return connections.get(key)?.socket === socket;

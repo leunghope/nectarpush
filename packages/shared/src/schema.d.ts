@@ -29,7 +29,9 @@ export interface paths {
         /**
          * 以 JSON 或表单体推送
          * @description 以 `application/json` 或 `application/x-www-form-urlencoded` 推送。
-         *     body 缺 `token` 时可从 query `?token=` 补。字段语义与别名同 GET。
+         *     query 与 body 逐键合并（body 同名键优先）：Node 的 `mergedBody` 把整个 query 并入 body，
+         *     因此 `?channel=`、`?title=` 等 query 参数在 POST 上真实生效；Go 侧按 T5.12 对齐同一行为。
+         *     鉴权令牌优先级：body/query 的 `token` > `Authorization: Bearer`。字段语义与别名同 GET。
          */
         post: operations["pushPost"];
         delete?: never;
@@ -273,7 +275,8 @@ export interface paths {
          * @description 返回全部 16 类通道类型的 `configSchema`（驱动前端动态表单：fields 数组含 key/label/type/required/secret 等）
          *     与 `capabilities`（title/description/content/url/to/markdown 布尔位 + `toMode` recipient|@mention|chat|none 驱动 to 字段文案与校验）。
          *     字段带 `options_source: channels` 时，其可选值改为「当前用户名下的通道列表」（值=通道 id 字符串，如 group 的子通道）。
-         *     另有 6 类占位通道 `status: draft`。`hidden: true` 的类型（如 `none`）不应出现在新建通道的类型列表中。
+         *     仅 `tencent_alarm` 为占位通道（`status: draft`），其余 15 类均为 `status: core`（已接入真实发送）。
+         *     `hidden: true` 的类型（如 `none`）不应出现在新建通道的类型列表中。
          *     前端据此渲染表单并按能力标记显隐字段。
          */
         get: operations["listChannelTypes"];
@@ -302,13 +305,16 @@ export interface paths {
         get: operations["getChannel"];
         put?: never;
         post?: never;
-        /** 删除通道（同步清理令牌缓存） */
+        /**
+         * 删除通道（同步清理令牌缓存）
+         * @description 默认通道、Webhook 或群组仍引用时拒绝删除，返回 422 VALIDATION_FAILED。
+         */
         delete: operations["deleteChannel"];
         options?: never;
         head?: never;
         /**
          * 编辑通道（或仅切换启停 status_only）
-         * @description `status_only=true` 时仅更新 enabled，不改其它字段；config 中敏感字段传空/缺省表示不修改。
+         * @description `status_only=true` 时仅更新 enabled，不改其它字段；改名同步本人默认通道和 Webhook 目标；config 中敏感字段传空/缺省表示不修改。
          */
         patch: operations["updateChannel"];
         trace?: never;
@@ -381,7 +387,7 @@ export interface paths {
         put?: never;
         /**
          * 控制台发送消息
-         * @description 登录用户从控制台发送（走与 /push 相同链路，免推送令牌）；支持 async（需持久化权限）。
+         * @description 登录用户从控制台发送（走与 /push 相同链路，免推送令牌）。邮件通道的 to 为邮箱时按当前权限、限流及审计规则处理。支持 async（需持久化权限）。
          */
         post: operations["sendMessage"];
         /**
@@ -441,7 +447,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 重发消息（生成新记录与新 uuid） */
+        /**
+         * 重发消息（生成新记录与新 uuid）
+         * @description 历史单通道通过原 ID 定位，已删除时拒绝重发。指定邮箱沿用原收件地址，按当前权限、限流及审计规则处理。多目标按当前选择器解析。
+         */
         post: operations["resendMessage"];
         delete?: never;
         options?: never;
@@ -466,7 +475,7 @@ export interface paths {
         put?: never;
         /**
          * 重试失败的投递项（原位更新，不新建消息）
-         * @description 仅重试该消息中 status=failed 的投递明细；逐条重新发送并更新原明细与消息状态（success/partial/failed）， 不生成新记录、不改变 uuid。没有可重试的失败项时返回 422；发往指定邮箱的消息（D-08 override）暂不支持原位重试。
+         * @description 仅重试该消息中 status=failed 的投递明细；逐条重新发送并更新原明细与消息状态（success/partial/failed）， 不生成新记录、不改变 uuid。仅成功将失败项原子更新为 pending 的请求执行投递，没有可重试的失败项时返回 422；发往指定邮箱的消息（D-08 override）暂不支持原位重试。
          */
         post: operations["retryMessageDeliveries"];
         delete?: never;
@@ -490,7 +499,7 @@ export interface paths {
         };
         /**
          * 按 uuid 读取消息正文（公开、免鉴权）
-         * @description 消息正文分享端点。返回只读公开视图：uuid/title/description/content/url/render_mode/status/created_at； 不含 deliveries、ownerId、数值 id、通道与收件人字段。content 为原始内容（未消毒），由前端 DOMPurify 清洗后渲染。 注意：与 GET /api/messages/{id} 共用同一路由空间——纯数字路径段按消息 id 处理（需会话鉴权），其余按 uuid 处理。
+         * @description MessageRenderEnabled 默认开启。关闭后公开正文统一返回 404 NOT_FOUND，已登录的所有者仍可按数值 ID 读取自己的详情，公开状态查询不受影响。 返回只读公开视图：uuid/title/description/content/url/render_mode/status/created_at； 不含 deliveries、ownerId、数值 id、通道与收件人字段。content 为原始内容（未消毒），由前端 DOMPurify 清洗后渲染。 与 GET /api/messages/{id} 共用路由，32 位小写十六进制路径段优先按 uuid 处理，其他纯数字路径段按消息 ID 处理（需会话鉴权）。
          */
         get: operations["getPublicMessage"];
         put?: never;
@@ -629,7 +638,7 @@ export interface paths {
         post?: never;
         /**
          * 删除用户（仅更低权限；软删 + 匿名化）
-         * @description 删除采用软删匿名化：消息/通道保留归属但不包含个人信息。
+         * @description 账号软删并匿名化，保留历史消息，删除通道、Webhook 和 OAuth 绑定。恢复账号不会恢复这些资源。
          */
         delete: operations["deleteUser"];
         options?: never;
@@ -655,7 +664,7 @@ export interface paths {
         put?: never;
         /**
          * 恢复已注销（软删）用户
-         * @description 撤销软删除：清除 deletedAt 并恢复 active。恢复后该用户没有可用凭据（删除时密码/OAuth 已清空），
+         * @description 撤销软删除：清除 deletedAt 并恢复 active。不会恢复通道、Webhook 或 OAuth 绑定。恢复后该用户没有可用凭据（删除时密码/OAuth 已清空），
          *     管理员需通过 PATCH /api/users/{id} 重置密码（重置后强制改密）后其才能登录。
          *     用户名规则：未指定 username 时沿用当前存储名（deleted_{id}）；若该名已被他人注册则自动生成
          *     restored_{id}_{n} 形式的新用户名；显式指定 username 且被占用返回 422 DUPLICATE_NAME。
@@ -833,7 +842,10 @@ export interface paths {
         get: operations["getMe"];
         put?: never;
         post?: never;
-        /** 注销账号（软删 + 匿名化 + 清理令牌缓存） */
+        /**
+         * 注销账号（软删 + 匿名化 + 清理令牌缓存）
+         * @description 保留历史消息，删除通道、Webhook 和 OAuth 绑定。恢复账号不会恢复这些资源。
+         */
         delete: operations["deleteMe"];
         options?: never;
         head?: never;
@@ -1724,7 +1736,7 @@ export interface components {
             /** @description 中文名。 */
             display_name: string;
             /**
-             * @description core=完整实现；draft=占位（还没接入真实服务）。
+             * @description core=已接入真实发送；draft=占位（还没接入真实服务，仅有配置表单与占位实现）。
              * @enum {string}
              */
             status: "core" | "draft";
@@ -1862,7 +1874,7 @@ export interface components {
          */
         ChannelUpsertRequest: {
             type: components["schemas"]["ChannelType"];
-            /** @description 不可为保留名 email。 */
+            /** @description 不得为 @all 或包含 |，email 仅限邮件通道。 */
             name: string;
             description?: string;
             /** @default true */
@@ -1886,6 +1898,7 @@ export interface components {
              * @default false
              */
             status_only: boolean;
+            /** @description 改名遵循新建规则。原名为 @all 或包含 | 时可保留原名编辑其他字段。 */
             name?: string;
             description?: string;
             enabled?: boolean;
@@ -2923,10 +2936,57 @@ export interface operations {
     pushPost: {
         parameters: {
             query?: {
-                /** @description body 缺 token 时可从 query 补。 */
+                /**
+                 * @description 标题；body 缺省时用此值（body 同名键优先）。
+                 * @example 部署完成
+                 */
+                title?: string;
+                /**
+                 * @description 描述/纯文本正文；别名 short。body 同名键优先。
+                 * @example 服务已重启
+                 */
+                description?: string;
+                /** @description description 的兼容别名（description 为空时生效）。 */
+                short?: string;
+                /**
+                 * @description 长文/Markdown 源；别名 desp。body 同名键优先。
+                 * @example # 详情…
+                 */
+                content?: string;
+                /** @description content 的兼容别名（content 为空时生效）。 */
+                desp?: string;
+                /**
+                 * @description 点击跳转链接。body 同名键优先。
+                 * @example https://example.com/log
+                 */
+                url?: string;
+                /**
+                 * @description 目标通道名；缺省用户默认通道，再缺省 email。
+                 * @example telegram
+                 */
+                channel?: string;
+                /**
+                 * @description 鉴权令牌；body 缺 token 时用此值，且优先于 Authorization 头。
+                 * @example d1c0ffee1234567890abcdef12345678
+                 */
                 token?: string;
-                /** @description body 缺 async 时可从 query 补（"true" 生效）。 */
+                /**
+                 * @description 通道选择器：@all 广播 / a|b 多目标 / 通道名；别名 openid。特例：目标通道为 email 且值为邮箱地址时作为收件人，发他人邮箱须 allowSendEmailToOthers 授权（否则 403）。
+                 * @example @all
+                 */
+                to?: string;
+                /** @description to 的兼容别名（to 为空时生效）。 */
+                openid?: string;
+                /**
+                 * @description 为字符串 "true" 时异步发送（立即返回 uuid）；body 缺 async 时用此值。
+                 * @example false
+                 */
                 async?: "true" | "false";
+                /**
+                 * @description 渲染模式，缺省 markdown。body 同名键优先。
+                 * @example markdown
+                 */
+                render_mode?: components["schemas"]["RenderMode"];
             };
             header?: never;
             path: {
@@ -2996,8 +3056,57 @@ export interface operations {
     pushPostV1: {
         parameters: {
             query?: {
-                /** @description body 缺 token 时可从 query 补。 */
+                /**
+                 * @description 标题；body 缺省时用此值（body 同名键优先）。
+                 * @example 部署完成
+                 */
+                title?: string;
+                /**
+                 * @description 描述/纯文本正文；别名 short。body 同名键优先。
+                 * @example 服务已重启
+                 */
+                description?: string;
+                /** @description description 的兼容别名（description 为空时生效）。 */
+                short?: string;
+                /**
+                 * @description 长文/Markdown 源；别名 desp。body 同名键优先。
+                 * @example # 详情…
+                 */
+                content?: string;
+                /** @description content 的兼容别名（content 为空时生效）。 */
+                desp?: string;
+                /**
+                 * @description 点击跳转链接。body 同名键优先。
+                 * @example https://example.com/log
+                 */
+                url?: string;
+                /**
+                 * @description 目标通道名；缺省用户默认通道，再缺省 email。
+                 * @example telegram
+                 */
+                channel?: string;
+                /**
+                 * @description 鉴权令牌；body 缺 token 时用此值，且优先于 Authorization 头。
+                 * @example d1c0ffee1234567890abcdef12345678
+                 */
                 token?: string;
+                /**
+                 * @description 通道选择器：@all 广播 / a|b 多目标 / 通道名；别名 openid。特例：目标通道为 email 且值为邮箱地址时作为收件人，发他人邮箱须 allowSendEmailToOthers 授权（否则 403）。
+                 * @example @all
+                 */
+                to?: string;
+                /** @description to 的兼容别名（to 为空时生效）。 */
+                openid?: string;
+                /**
+                 * @description 为字符串 "true" 时异步发送（立即返回 uuid）；body 缺 async 时用此值。
+                 * @example false
+                 */
+                async?: "true" | "false";
+                /**
+                 * @description 渲染模式，缺省 markdown。body 同名键优先。
+                 * @example markdown
+                 */
+                render_mode?: components["schemas"]["RenderMode"];
             };
             header?: never;
             path: {
@@ -3551,18 +3660,18 @@ export interface operations {
                      *               "content": true,
                      *               "url": false,
                      *               "to": true,
-                     *               "markdown": false,
+                     *               "markdown": true,
                      *               "to_mode": "recipient"
                      *             },
                      *             "config_schema": {
                      *               "fields": [
                      *                 {
                      *                   "key": "account_id",
-                     *                   "label": "默认收件人",
+                     *                   "label": "收件邮箱",
                      *                   "type": "string",
-                     *                   "required": false,
+                     *                   "required": true,
                      *                   "secret": false,
-                     *                   "help": "留空时发往账号绑定邮箱"
+                     *                   "placeholder": "you@example.com"
                      *                 }
                      *               ]
                      *             }
@@ -3627,20 +3736,21 @@ export interface operations {
                      *                   "key": "secret",
                      *                   "label": "加签密钥",
                      *                   "type": "password",
-                     *                   "required": true,
-                     *                   "secret": true
+                     *                   "required": false,
+                     *                   "secret": true,
+                     *                   "help": "安全设置选择“加签”时填 SEC 开头的密钥"
                      *                 }
                      *               ]
                      *             }
                      *           },
                      *           {
                      *             "type": "one_bot",
-                     *             "display_name": "QQ(OneBot)",
-                     *             "status": "draft",
+                     *             "display_name": "QQ（OneBot）",
+                     *             "status": "core",
                      *             "hidden": false,
                      *             "capabilities": {
                      *               "title": false,
-                     *               "description": true,
+                     *               "description": false,
                      *               "content": true,
                      *               "url": false,
                      *               "to": true,
@@ -3651,24 +3761,37 @@ export interface operations {
                      *               "fields": [
                      *                 {
                      *                   "key": "url",
-                     *                   "label": "服务器地址",
+                     *                   "label": "OneBot 服务地址",
                      *                   "type": "string",
                      *                   "required": true,
-                     *                   "secret": false
+                     *                   "secret": false,
+                     *                   "placeholder": "http://127.0.0.1:8080"
                      *                 },
                      *                 {
                      *                   "key": "secret",
                      *                   "label": "Access Token",
                      *                   "type": "password",
-                     *                   "required": true,
+                     *                   "required": false,
                      *                   "secret": true
                      *                 },
                      *                 {
                      *                   "key": "account_id",
-                     *                   "label": "默认目标(QQ号)",
+                     *                   "label": "QQ 号 / 群号",
                      *                   "type": "string",
-                     *                   "required": false,
+                     *                   "required": true,
                      *                   "secret": false
+                     *                 },
+                     *                 {
+                     *                   "key": "target_type",
+                     *                   "label": "目标类型",
+                     *                   "type": "select",
+                     *                   "required": false,
+                     *                   "secret": false,
+                     *                   "default": "private",
+                     *                   "options": [
+                     *                     "private",
+                     *                     "group"
+                     *                   ]
                      *                 }
                      *               ]
                      *             }
@@ -4051,8 +4174,10 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationError"];
+            429: components["responses"]["RateLimited"];
         };
     };
     clearAllMessages: {
@@ -4263,8 +4388,11 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             414: components["responses"]["UriTooLong"];
+            422: components["responses"]["ValidationError"];
+            429: components["responses"]["RateLimited"];
         };
     };
     retryMessageDeliveries: {

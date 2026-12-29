@@ -1,0 +1,49 @@
+# push-query group — T5.12: the WHOLE query object is merged into push params
+#
+# FIXTURE REQUIRED — never run this group against /tmp/np-baseline.db (it holds
+# real SMTP credentials and root defaultChannel=邮箱). Use the same fixture as
+# push.txt: root.accessToken = enc("tok-abc-123"), demo disabled, user
+# "nopersist" with allowSaveMessage=0, channels "np-none" (type none, enabled)
+# and "off" (type none, disabled), SMTP options deleted.
+# Fixture recipe: docs/qa-evidence/go-migration/t3.1-wiring-run.txt §1.
+#
+# Node's push.controller.ts merges `{ ...query }` with the JSON body (body wins
+# per key) before coercing, so *every* documented GET field is also a POST
+# field. The generated Go types only bind token (+async) for POST, which is why
+# these cases fail on the query parameters the contract does not list.
+#
+# Response observability: title/description/url/render_mode never appear in the
+# push envelope, so those keys are proven by unit tests and by reading the
+# persisted Message row on both backends (docs/qa-evidence/go-migration/
+# t5.12-push-query-run.txt). channel/to/async are observable here.
+#
+# Known, unchanged divergence: a repeated query key is a string[] in Node
+# (@Query() typing lies), Go keeps the first value; a non-string body value is
+# String(v) in Node, while the generated binder rejects it with 400.
+
+# channel comes from the query string (pre-fix Go ignored it and fell back to
+# root's default 邮箱 channel → "邮件服务未配置"; Node sends to none → success)
+POST /push/root?channel=np-none&title=q-title&description=q-desc&token=tok-abc-123 #maskJson:.data.uuid
+
+# body wins over the query per key; the response is identical either way, so
+# this case only guards that merging both sources keeps the documented shape
+POST /push/root?channel=np-none&title=q-title&description=q-desc&token=tok-abc-123 {"title":"b-title","description":"b-desc"} #maskJson:.data.uuid
+
+# to also comes from the query string (channel name, then @all fan-out)
+POST /push/root?to=np-none&title=x&token=tok-abc-123 #maskJson:.data.uuid
+POST /push/root?to=@all&title=x&token=tok-abc-123 #maskJson:.data.uuid
+
+# remaining GET-only keys accepted on POST: render_mode / url / short / desp /
+# openid / description. short+desp feed description+content; openid is an empty
+# overlay here so it cannot re-route the target.
+POST /push/root?channel=np-none&render_mode=text&url=https%3A%2F%2Fexample.com%2Fa&short=q-short&desp=q-content&openid=&title=x&token=tok-abc-123 #maskJson:.data.uuid
+
+# /api/v1 alias merges the same query object (contract documents only token)
+POST /api/v1/push/root?channel=np-none&title=x&token=tok-abc-123 #maskJson:.data.uuid
+
+# async from the query needs message persistence: /push answers 422
+# ASYNC_NOT_ALLOWED pre-fix too (the contract already binds async there), but the
+# v1 alias only enforces it after T5.12 — pre-fix Go ignored the query key and
+# tried a sync delivery to the default email channel (404 CHANNEL_NOT_FOUND).
+POST /push/nopersist?async=true&channel=np-none {"title":"x"}
+POST /api/v1/push/nopersist?async=true {"title":"x"}

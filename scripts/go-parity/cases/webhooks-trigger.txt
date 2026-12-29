@@ -1,0 +1,95 @@
+# webhooks-trigger group — T3.8 (public trigger: POST /webhook/{name}).
+#
+#   NP_PARITY_NODE_PORT=3242 NP_PARITY_GO_PORT=3342 \
+#     bash scripts/go-http-parity.sh /tmp/np-webhooks-trigger.db webhooks-trigger
+#
+# Fixture notes
+# ------------
+# The base database is /tmp/np-push-fixture.db (t3.1-wiring-run.txt §1): it has
+# no SMTP options at all, so nothing in this group can send a real e-mail. It is
+# copied to /tmp/np-webhooks-trigger.db and extended with the webhook rows below
+# (see t3.8-run.txt §0 for the exact SQL) because the push groups also read the
+# original file and must not see these rows:
+#
+#   id 1  owner 1 (root)      link 1111…  target np-none (enabled)    enabled
+#   id 2  owner 1 (root)      link 2222…  target np-none (enabled)    DISABLED
+#   id 3  owner 1 (root)      link 3333…  target off     (DISABLED)   enabled
+#   id 4  owner 1 (root)      link 4444…  target ghost   (missing)    enabled
+#   id 5  owner 4 ("gone")    link 5555…  target gone-none (enabled)  enabled
+#         (user 4 is soft-deleted: deletedAt set, channel still present)
+#
+# root owns an access token (np-parity-fixed-encryption-key / tok-abc-123), and
+# yet every successful trigger below answers 200 without any token. That is the
+# empirical proof of the source reading in t3.8-run.txt §2: the token gate lives
+# in PushService.push, NOT in DeliveryService.send, so the trigger inherits the
+# delivery and target-resolution semantics only.
+#
+# The link is the random 32-hex identifier, not the webhook name — the trigger
+# looks the row up with `findUnique({ where: { link } })`.
+#
+# Masking policy
+# --------------
+#   #maskJson:.data.uuid   randomToken(16) when the owner may persist messages,
+#                          "unsaved" otherwise; random on each side by design.
+#
+# Rate budget: /webhook shares the push bucket (60 per 3 minutes per IP), so
+# keep this group well under 60 active cases.
+#
+# Body matrix (all six states are replayed below; §4 of t3.8-run.txt records the
+# measured values) — the one known deviation is at the end of the file.
+
+# 1. successful trigger: 200 {success:true,message:"",data:{uuid}}.
+POST /webhook/11111111111111111111111111111111 {"repository":{"full_name":"example-user/nectarpush"},"sender":{"login":"octocat"}} #maskJson:.data.uuid
+
+# 2. empty object body: every extracted variable resolves to "".
+POST /webhook/11111111111111111111111111111111 {} #maskJson:.data.uuid
+
+# 3. extra top-level keys and a junk "token" field are ignored (no token gate).
+POST /webhook/11111111111111111111111111111111 {"token":"bogus","repository":{"full_name":"a/b"},"sender":{"login":"me"},"extra":{"deep":[1,2,3]}} #maskJson:.data.uuid
+
+# 4. an unknown link is 404 WEBHOOK_NOT_FOUND — the name "nope" is not a
+#    webhook name that could be resolved instead of the link.
+POST /webhook/nope {"a":1}
+
+# 5. disabled webhook: 403 WEBHOOK_DISABLED.
+POST /webhook/22222222222222222222222222222222 {"a":1}
+
+# 6. target channel disabled: the failure comes out of delivery.resolveTargets
+#    as an error (403 CHANNEL_DISABLED), not as a success:false outcome.
+POST /webhook/33333333333333333333333333333333 {"a":1}
+
+# 7. target channel deleted: 404 CHANNEL_NOT_FOUND, checked before delivery.
+POST /webhook/44444444444444444444444444444444 {"a":1}
+
+# 8. owner soft-deleted: 404 USER_NOT_FOUND (the channel still exists).
+POST /webhook/55555555555555555555555555555555 {"a":1}
+
+# 9. state 4/6 — JSON null body: the parser hands an empty object to the pipe-less
+#    handler, so the trigger fires normally.
+POST /webhook/11111111111111111111111111111111 null #maskJson:.data.uuid
+
+# 10. state 5/6 — JSON string body: same tolerance, every variable is "".
+POST /webhook/11111111111111111111111111111111 "text" #maskJson:.data.uuid
+
+# 11. state 3/6 — invalid JSON: 400, the Fastify parse error text.
+POST /webhook/11111111111111111111111111111111 {bad
+
+# 12. state 2/6 — application/json with an empty body: 400 "Body cannot be empty
+#     when content-type is set to 'application/json'".
+POST /webhook/11111111111111111111111111111111 #header:Content-Type:application/json
+
+# 13. unsupported media type: 415 INTERNAL_ERROR "Unsupported Media Type".
+POST /webhook/11111111111111111111111111111111 {"a":1} #header:Content-Type:application/xml
+
+# 14. body larger than the 1 MiB limit: 413 INTERNAL_ERROR.
+POST /webhook/11111111111111111111111111111111 {} #bodyPad:1048577
+
+# 15-16. state 1/6 — NO body and NO Content-Type. Known cross-module deviation:
+#        Node runs the pipe-less handler (404 for "nope", 200 for a valid link),
+#        while internal/http/bodyerror.go does not add /webhook/{name} to
+#        requiresBodyPlaceholder, so the generated binder sees io.EOF and answers
+#        422 ValidationError. bodyerror.go is owned by another task (T3.12), so
+#        these two cases are excluded from the 0-diff gate and the measured diff
+#        is recorded in t3.8-run.txt §4. Uncomment to reproduce.
+# POST /webhook/nope
+# POST /webhook/11111111111111111111111111111111

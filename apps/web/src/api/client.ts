@@ -1,4 +1,4 @@
-import { createApiClient, ApiError } from '@nectarpush/shared';
+import { createApiClient, ApiError, type components } from '@nectarpush/shared';
 import { useAuthStore } from '@/stores/auth';
 
 /** Same-origin typed client: np_session cookie flows automatically. */
@@ -34,25 +34,31 @@ function syncAuthState(err: ApiError): void {
   else if (err.status === 401) store.markAnonymous();
 }
 
-/** Unwrap the `{success,data}` envelope; throw ApiError on failure. */
-export async function call<T = unknown>(p: Promise<FetchResult>): Promise<T> {
+async function readEnvelope<T>(p: Promise<FetchResult<T>>): Promise<T | undefined> {
   const { data, error, response } = await p;
   if (error !== undefined || !response.ok) {
     const err = toApiError(error, response.status);
     syncAuthState(err);
     throw err;
   }
-  return (data as { data?: T } | undefined)?.data as T;
+  return data;
 }
 
-/** Like call() but for endpoints whose envelope carries no meaningful data. */
+/** Most endpoints return an ordinary data envelope. */
+export async function call<T = unknown>(p: Promise<FetchResult>): Promise<T> {
+  const envelope = await readEnvelope(p);
+  return envelope?.data as T;
+}
+
 export async function callVoid(p: Promise<FetchResult>): Promise<void> {
-  const { error, response } = await p;
-  if (error !== undefined || !response.ok) {
-    const err = toApiError(error, response.status);
-    syncAuthState(err);
-    throw err;
-  }
+  await readEnvelope(p);
+}
+
+/** HTTP 200 can also carry a failed delivery. Keep the full send envelope. */
+export async function sendResult(p: Promise<FetchResult<components['schemas']['SendResultEnvelope']>>) {
+  const result = await readEnvelope(p);
+  if (!result?.data?.uuid || !result.data.status) throw new Error('未收到有效的发送结果');
+  return result;
 }
 
 export { ApiError };

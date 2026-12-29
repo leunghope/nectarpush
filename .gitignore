@@ -39,3 +39,4 @@ blob-report/
 
 # ---- Docker bind-mounted runtime data ----
 deploy/data/
+.np-restore-*/

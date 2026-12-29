@@ -1,0 +1,19 @@
+# T2.1: full contract generation — types + std-http routing + strict server.
+# The contract (docs/openapi.yaml) is the only source of truth; never hand-edit
+# api/openapi.gen.go. Regenerate with: make gen.
+package: api
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+output-options:
+  # Keep format: email mapped to plain string. The std-http template itself
+  # imports github.com/oapi-codegen/runtime for parameter binding, so this
+  # mapping no longer exists to avoid the runtime dependency — it is kept so
+  # generated model types never carry the runtime types.Email wrapper and stay
+  # trivially comparable with the Node implementation.
+  type-mapping:
+    string:
+      formats:
+        email:
+          type: string

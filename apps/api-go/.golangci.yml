@@ -1,0 +1,6 @@
+version: "2"
+
+linters:
+  # Standard set (errcheck, govet, ineffassign, staticcheck, unused).
+  # Deliberately no linter is disabled.
+  default: standard

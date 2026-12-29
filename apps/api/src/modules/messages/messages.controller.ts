@@ -179,10 +179,6 @@ export class MessagesController {
 
   @Get(':uuid/status')
   async statusByUuid(@Param('uuid') uuid: string) {
-    const detail = await this.messages.byUuid(uuid);
-    return {
-      uuid: detail.uuid,
-      status: detail.status,
-    };
+    return this.messages.statusByUuid(uuid);
   }
 }

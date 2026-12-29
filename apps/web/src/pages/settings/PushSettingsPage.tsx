@@ -1,3 +1,4 @@
+import { useBriefChannels } from '@/hooks/channels';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5,7 +6,7 @@ import { api, call } from '@/api/client';
 import { errMessage } from '@/lib/errors';
 import { useDocumentTitle } from '@/hooks/misc';
 import { toast } from '@/stores/ui';
-import type { Channel, ChannelListData, PushSettingsData } from '@nectarpush/shared';
+import type { Channel, PushSettingsData } from '@nectarpush/shared';
 import { PageHead, Alert, SkeletonRows } from '@/components/ui/Feedback';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Icon } from '@/components/ui/Icon';
@@ -37,10 +38,7 @@ export function PushSettingsPage() {
     queryKey: ['me-push'],
     queryFn: () => call<PushSettingsData>(api.GET('/api/me/push')),
   });
-  const channelsQ = useQuery({
-    queryKey: ['channels', 'all'],
-    queryFn: () => call<ChannelListData>(api.GET('/api/channels', { params: { query: { brief: true } } })),
-  });
+  const channelsQ = useBriefChannels();
   const channels: Channel[] = channelsQ.data?.items ?? [];
   const data = pushQ.data;
 

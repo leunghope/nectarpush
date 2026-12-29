@@ -1,4 +1,4 @@
-import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, Capabilities, ConfigField, ValidationResult } from '../adapter.interface';
+import { ChannelAdapter, ChannelConfig, SendResult, Capabilities, ConfigField, ValidationResult } from '../adapter.interface';
 import { caps, field } from '../adapter.base';
 
 /**

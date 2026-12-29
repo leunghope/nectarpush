@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
+import { ACCOUNT_REMOVAL_NOTICE } from '@/lib/account';
 import { errMessage } from '@/lib/errors';
 import { useDocumentTitle } from '@/hooks/misc';
 import { toast } from '@/stores/ui';
@@ -201,7 +202,7 @@ export function MePage() {
   async function destroyAccount() {
     const ok = await confirm({
       title: '注销账户',
-      message: '注销后将退出所有会话，账户进入已注销状态。确定继续吗？',
+      message: '注销后将退出所有会话。' + ACCOUNT_REMOVAL_NOTICE,
       confirmText: '注销账户',
       danger: true,
     });
@@ -335,11 +336,11 @@ export function MePage() {
         </SettingsSection>
 
         {user?.role !== 'root' && (
-          <SettingsSection id="danger" title="注销账号" description="永久停用当前账户">
+          <SettingsSection id="danger" title="注销账号" description="注销后将退出所有会话">
             <div className="setting-row">
               <div className="setting-label">
-                <h3>永久注销</h3>
-                <p>注销后账户进入已注销状态，可由管理员恢复；所有会话将立即失效。</p>
+                <h3>注销当前账户</h3>
+                <p>管理员可恢复账号。{ACCOUNT_REMOVAL_NOTICE}</p>
               </div>
               <div className="setting-control">
                 <button className="btn btn-danger" onClick={destroyAccount}>注销账户</button>

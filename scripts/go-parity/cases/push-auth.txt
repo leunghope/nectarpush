@@ -1,0 +1,29 @@
+# Bearer authorization on the push routes (T3.12). push.txt cannot cover it: it
+# predates the #header: directive, and this group needs the push fixture instead
+# of the seed db.
+#
+# Fixture: /tmp/np-push-fixture.db (recipe in docs/qa-evidence/go-migration/
+# t3.1-wiring-run.txt §1). root has accessToken "tok-abc-123" encrypted under the
+# fixed parity ENCRYPTION_KEY and owns the np-none channel, so a success has no
+# delivery side effects; the SMTP options are deleted, so email cannot be sent.
+#
+# Node contract (apps/api/src/modules/push): Authorization: Bearer <token> is
+# accepted with any scheme casing (case-insensitive), a wrong token is
+# 401 INVALID_TOKEN, and a user that HAS a token configured answers
+# 401 TOKEN_REQUIRED when the request carries none.
+#
+# The mask is the generated delivery uuid only; status/code/message stay
+# compared, because they are the contract under test.
+
+# Bearer correct → 200 on both aliases
+POST /api/v1/push/root {"title":"x","channel":"np-none"} #header:Authorization:Bearer tok-abc-123 #maskJson:.data.uuid
+POST /push/root {"title":"x","channel":"np-none"} #header:Authorization:Bearer tok-abc-123 #maskJson:.data.uuid
+
+# Lowercase scheme → still 200 (the scheme is case-insensitive)
+POST /api/v1/push/root {"title":"x","channel":"np-none"} #header:Authorization:bearer tok-abc-123 #maskJson:.data.uuid
+
+# Wrong token → 401 INVALID_TOKEN (exact envelope compared, no mask)
+POST /api/v1/push/root {"title":"x","channel":"np-none"} #header:Authorization:Bearer wrong-token
+
+# No Authorization header on a user that has a token configured → 401 TOKEN_REQUIRED
+POST /api/v1/push/root {"title":"x","channel":"np-none"}

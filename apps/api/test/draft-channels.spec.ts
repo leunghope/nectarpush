@@ -178,6 +178,17 @@ describe('corp_app adapter（企业微信应用号）', () => {
 });
 
 describe('test adapter（微信测试号）', () => {
+  it('stops before template send when the token response omits errcode', async () => {
+    const m = mockFetch();
+    m.respond(200, { access_token: 'mock', expires_in: 7200 });
+    const result = await send(new TestWechatAdapter(), {
+      app_id: 'wxid', secret: 'mock', account_id: 'OPENID', template_id: 'TPL',
+    });
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('获取令牌失败');
+    expect(m.calls).toHaveLength(1);
+  });
+
   it('fetches a token then sends a template message with the fixed data keys', async () => {
     const m = mockFetch();
     m.respondSeq([

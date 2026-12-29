@@ -1,7 +1,6 @@
 import { ChannelAdapter, ChannelConfig, PushMessage, SendResult, AdapterCtx, Capabilities, ConfigField } from '../adapter.interface';
 import { caps, field, validateFields, withLatency } from '../adapter.base';
 
-const MAX_URL = 2048;
 
 /** Webhook channel: templated JSON body to a user-provided HTTPS URL. */
 export class WebhookAdapter implements ChannelAdapter {

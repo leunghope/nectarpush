@@ -4,12 +4,12 @@ import { CurrentUser } from '../../common/current-user.decorator';
 import { ApiError } from '../../common/errors';
 import type { AuthedUser } from '../../common/session';
 import { PrismaService } from '../../prisma/prisma.service';
-import { DeliveryService } from './delivery.service';
+import { ChannelTestService } from './channel-test.service';
 import { ParseIdPipe } from '../../common/params';
 
 /**
  * POST /api/channels/:id/test lives here (not in ChannelsController) to keep the
- * module graph acyclic: DeliveryService depends on ChannelsService, so the
+ * module graph acyclic: ChannelTestService depends on ChannelsService, so the
  * channels module must not depend back on the push module. The route itself is
  * unchanged — see docs/openapi.yaml.
  */
@@ -18,7 +18,7 @@ import { ParseIdPipe } from '../../common/params';
 export class ChannelTestController {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly delivery: DeliveryService,
+    private readonly tests: ChannelTestService,
   ) {}
 
   @Post(':id/test')
@@ -31,7 +31,7 @@ export class ChannelTestController {
     const channel = await this.prisma.channel.findFirst({ where: { id, ownerId: user.id } });
     if (!channel) throw new ApiError('NOT_FOUND', '渠道不存在');
     if (!channel.enabled) throw new ApiError('CHANNEL_DISABLED', '通道已禁用，请先启用后再测试');
-    const result = await this.delivery.testChannel(channel, body?.to);
+    const result = await this.tests.testChannel(channel, body?.to);
     // Hand-built envelope: the result carries its own `success`, which the
     // global interceptor would otherwise pass through unchanged.
     return { success: true, message: '', data: result };

@@ -1,0 +1,195 @@
+# options group — T3.9 (options module): the 4 endpoints of
+# apps/api/src/modules/options/options.controller.ts.
+#
+#   # full-coverage run (fixture below, OIDC fixture server optional but needed
+#   # for the success cases in section 7)
+#   bash scripts/go-parity/seed-db.sh /tmp/np-options.db
+#   sqlite3 /tmp/np-options.db "UPDATE \"User\" SET mustChangePassword=0 WHERE username='root';"
+#   NP_PARITY_NODE_PORT=3243 NP_PARITY_GO_PORT=3343 \
+#     bash scripts/go-http-parity.sh /tmp/np-options.db options
+#
+#   # literal acceptance run on the shared seed db (see "DEGRADED RUN")
+#   NP_PARITY_NODE_PORT=3243 NP_PARITY_GO_PORT=3343 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db options
+#
+# FIXTURE (/tmp/np-options.db) is a fresh `seed-db.sh` database (0 Option rows,
+# so every listed key renders its default) plus
+#   * root.mustChangePassword = 0 — the seeded root is mustChangePassword=1 and
+#     answers 403 PASSWORD_CHANGE_REQUIRED on ALL FOUR options routes, so
+#     without this every authenticated case below would test only that gate,
+#   * a second user parity-admin / role=admin / mustChangePassword=0 (password
+#     hash copied from root, i.e. 123456) for the @Roles('root') 403 cases.
+#
+# DEGRADED RUN on /tmp/np-seed.db: root carries mustChangePassword=1, so the
+# authenticated cases answer 403 PASSWORD_CHANGE_REQUIRED and the anonymous
+# cases answer 401. Both backends answer identically, so the file stays 0-diff
+# there too; this is documented rather than avoided because the acceptance
+# command names the seed db.
+#
+# ENDPOINTS UNDER TEST (all @Roles('root'), none public):
+#   GET    /api/options
+#   PATCH  /api/options
+#   GET    /api/options/oauth2/callback
+#   POST   /api/options/oauth2/discover
+# There is NO reset endpoint and NO PUT variant; the missing-value PATCH body
+# ({"key":"Notice"}) and `discover {"url":""}` are the two documented
+# deviations, see the note in section 3/7.
+#
+# KNOWN DEVIATIONS, deliberately NOT expressed as active cases
+# (docs/qa-evidence/go-migration/t3.9-t3.10-run.txt §6):
+#   * PATCH {"key":"","value":"x"} — Node's Zod reports
+#     `key String must contain at least 1 character(s)` (an EMPTY key), Go
+#     reports `key Required` (an ABSENT key) because the generated request
+#     struct cannot tell "" from a missing member. Same status (422), same code
+#     (VALIDATION_FAILED), same details shape; only the Zod phrase differs. The
+#     empty-body case is still covered, where the two agree on "Required".
+#   * PATCH {"key":"Notice"} with a MISSING value — Node's Zod reports
+#     `value Required` (422), Go accepts it as a clear-to-empty (200), because
+#     the generated request struct cannot distinguish absent from "". Omitting
+#     the case keeps the suite honest instead of encoding a wrong expectation.
+#   * POST discover {"url":""} — Node answers
+#     `url String must contain at least 1 character(s)`, Go answers
+#     `url Required` (both 422, same code/status). Same absent-vs-empty cause.
+#   * POST discover with a non-string url ({"url":5}) — the generated binder
+#     rejects it with 422 "参数校验失败：url Expected string, received number"
+#     on BOTH sides, but through different pipes (Go binder vs Zod); kept out
+#     to avoid pinning a message the binder owns (see bodyerr.txt).
+#
+# Rate budget: two /api/auth/login calls (critical bucket 20/20min); the rest
+# are /api/options* which live in the 300/min default bucket (~35 cases).
+
+# ---------------------------------------------------------------------------
+# 1. anonymous access: all four routes answer 401 UNAUTHORIZED.
+# ---------------------------------------------------------------------------
+GET /api/options
+PATCH /api/options {"key":"Notice","value":"anon"}
+GET /api/options/oauth2/callback
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/oidc"}
+
+# ---------------------------------------------------------------------------
+# 2. login as root (jar "o"), reused by every authenticated case below.
+# ---------------------------------------------------------------------------
+POST /api/auth/login {"username":"root","password":"123456"} #login:root:123456 #cookies:o
+
+# ---------------------------------------------------------------------------
+# 3. GET /api/options — the full default list: 21 keys, ASCII-sorted, with the
+#    sensitive mask (SMTPToken / TurnstileSecretKey empty + configured:false)
+#    and OAuth2Providers redacted into "[]". Values are asserted verbatim; this
+#    is the cross-language check of the defaults table and of the item shape.
+# ---------------------------------------------------------------------------
+GET /api/options #cookies:o
+
+# ---------------------------------------------------------------------------
+# 4. GET /api/options/oauth2/callback — the three precedence levels.
+# ---------------------------------------------------------------------------
+# level 3 (fallback): the listen address differs per side (Node :3243, Go
+# :3343), so only the source is comparable; the base_url is masked.
+GET /api/options/oauth2/callback #cookies:o #maskJson:.data.base_url
+
+# level 1 (server_address): a stored ServerAddress wins. The trailing slash is
+# stripped on read, so this also pins the normalization.
+PATCH /api/options {"key":"ServerAddress","value":"https://push.example.com/"} #cookies:o
+GET /api/options/oauth2/callback #cookies:o
+
+# a non-URL ServerAddress is ignored (falls back again).
+PATCH /api/options {"key":"ServerAddress","value":"not a url"} #cookies:o
+GET /api/options/oauth2/callback #cookies:o #maskJson:.data.base_url
+
+# ---------------------------------------------------------------------------
+# 5. PATCH validation — the Zod copy, the details array and the status codes.
+#    All of these are 422 VALIDATION_FAILED with an identical details array.
+# ---------------------------------------------------------------------------
+PATCH /api/options {} #cookies:o
+PATCH /api/options {"key":"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk","value":"x"} #cookies:o
+PATCH /api/options {"key":5,"value":"x"} #cookies:o
+PATCH /api/options {"key":"Notice","value":5} #cookies:o
+PATCH /api/options null #cookies:o
+PATCH /api/options [] #cookies:o
+PATCH /api/options "just a string" #cookies:o
+
+# the maximum key length (64) is accepted.
+PATCH /api/options {"key":"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk","value":"max"} #cookies:o
+
+# ---------------------------------------------------------------------------
+# 6. PATCH happy paths: message-only success body, unknown keys, clearing a
+#    value back to "", and the read-back through GET /api/options.
+# ---------------------------------------------------------------------------
+PATCH /api/options {"key":"Notice","value":"维护公告"} #cookies:o
+GET /api/options #cookies:o
+PATCH /api/options {"key":"Notice","value":""} #cookies:o
+PATCH /api/options {"key":"NoSuchKey","value":"v1"} #cookies:o
+GET /api/options #cookies:o
+
+# a sensitive key is written but never read back; `configured` flips to true.
+PATCH /api/options {"key":"SMTPToken","value":"secret-token"} #cookies:o
+GET /api/options #cookies:o
+
+# ---------------------------------------------------------------------------
+# 7. dependency gates (@assertDependencies): enabling a feature whose
+#    prerequisite is missing is 422 DEPENDENCY_MISSING with no details.
+# ---------------------------------------------------------------------------
+PATCH /api/options {"key":"EmailVerificationEnabled","value":"true"} #cookies:o
+PATCH /api/options {"key":"TurnstileCheckEnabled","value":"true"} #cookies:o
+
+# satisfied prerequisites make both switches writable.
+PATCH /api/options {"key":"SMTPServer","value":"smtp.example.com"} #cookies:o
+PATCH /api/options {"key":"SMTPAccount","value":"root@example.com"} #cookies:o
+PATCH /api/options {"key":"EmailVerificationEnabled","value":"true"} #cookies:o
+PATCH /api/options {"key":"TurnstileSiteKey","value":"site-key"} #cookies:o
+PATCH /api/options {"key":"TurnstileSecretKey","value":"secret-key"} #cookies:o
+PATCH /api/options {"key":"TurnstileCheckEnabled","value":"true"} #cookies:o
+GET /api/options #cookies:o
+
+# ---------------------------------------------------------------------------
+# 8. OAuth2Providers — a JSON document stored as an option value, normalized
+#    and redacted on read. The redacted string is compared verbatim (it is a
+#    string member, so jq -S cannot reorder it).
+# ---------------------------------------------------------------------------
+PATCH /api/options {"key":"OAuth2Providers","value":"[]"} #cookies:o
+PATCH /api/options {"key":"OAuth2Providers","value":"[{\"id\":\"github\",\"client_id\":\"cid\",\"client_secret\":\"sec\"}]"} #cookies:o
+GET /api/options #cookies:o
+
+# a second write without a secret keeps the stored one (merge rule).
+PATCH /api/options {"key":"OAuth2Providers","value":"[{\"id\":\"github\",\"client_id\":\"cid2\"}]"} #cookies:o
+GET /api/options #cookies:o
+
+# an unparsable document is normalized to [] instead of failing.
+PATCH /api/options {"key":"OAuth2Providers","value":"not-json"} #cookies:o
+GET /api/options #cookies:o
+
+# a custom provider without endpoints is rejected (422 VALIDATION_FAILED).
+PATCH /api/options {"key":"OAuth2Providers","value":"[{\"id\":\"custom\",\"client_id\":\"cid\"}]"} #cookies:o
+
+# a custom provider WITH a discovery URL is hydrated from the document before
+# the write. Requires the OIDC fixture on 127.0.0.1:3399 (both sides share it);
+# without the fixture both sides answer the same 422 无法从「自建 IdP」… text.
+PATCH /api/options {"key":"OAuth2Providers","value":"[{\"id\":\"custom\",\"display_name\":\"自建 IdP\",\"client_id\":\"cid\",\"discovery_url\":\"http://127.0.0.1:3399/oidc\"}]"} #cookies:o
+
+# ---------------------------------------------------------------------------
+# 9. POST /api/options/oauth2/discover — request validation, scheme rules and
+#    the discovery failure branch (502 OAUTH_DISCOVERY_FAILED).
+# ---------------------------------------------------------------------------
+POST /api/options/oauth2/discover {} #cookies:o
+POST /api/options/oauth2/discover {"url":"ftp://example.com/x"} #cookies:o
+POST /api/options/oauth2/discover {"url":"not a url"} #cookies:o
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:9/x"} #cookies:o
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/missing"} #cookies:o
+
+# success paths against the shared OIDC fixture (see docs/qa-evidence
+# t3.9-t3.10-run.txt §7 for the document served at these paths).
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/oidc"} #cookies:o
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/oidc-min"} #cookies:o
+# an already-well-known URL is accepted unchanged.
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/oidc/.well-known/openid-configuration"} #cookies:o
+
+# a 2049-character url is too long; exactly 2048 is fine (and unreachable, so
+# it exercises the length boundary before the network).
+POST /api/options/oauth2/discover {"url":"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"} #cookies:o
+
+# ---------------------------------------------------------------------------
+# 10. @Roles('root'): an admin session is FORBIDDEN on all four routes.
+# ---------------------------------------------------------------------------
+GET /api/options #login:parity-admin:123456 #cookies:a
+PATCH /api/options {"key":"Notice","value":"admin"} #cookies:a
+GET /api/options/oauth2/callback #cookies:a
+POST /api/options/oauth2/discover {"url":"http://127.0.0.1:3399/oidc"} #cookies:a

@@ -1,3 +1,4 @@
+import { expirySweep } from './expiry';
 /**
  * Minimal in-memory rate limiter (single-node, per-IP buckets).
  *
@@ -30,6 +31,7 @@ const EMAIL_OTHERS_WINDOW_MS = 3 * 60 * 1000;
 type Bucket = { count: number; resetAt: number };
 
 const buckets = new Map<string, Bucket>();
+const sweep = expirySweep(buckets, (entry) => entry.resetAt);
 
 export type RateLimitClass = 'push' | 'critical' | 'default' | 'emailToOthers';
 
@@ -66,6 +68,7 @@ export function consumeRateLimit(cls: RateLimitClass, key: string): number | nul
     : cls === 'emailToOthers' ? EMAIL_OTHERS_WINDOW_MS
     : DEFAULT_WINDOW_MS;
   const now = Date.now();
+  sweep(now);
   const id = `${cls}:${key}`;
   const bucket = buckets.get(id);
   if (!bucket || bucket.resetAt <= now) {

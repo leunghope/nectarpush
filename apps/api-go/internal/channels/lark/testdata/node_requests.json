@@ -1,0 +1,354 @@
+{
+  "generatedBy": "node v26.13.0, real LarkAdapter with Date.now=1700000000000 and mocked fetch",
+  "cases": [
+    {
+      "name": "interactive card with url",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "title": "标题",
+        "content": "内容",
+        "url": "https://example.com/x"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"code\":0,\"msg\":\"success\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"标题\\n内容\\n[查看详情](https://example.com/x)\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"code\":0,\"msg\":\"success\"}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "title only text shape",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "title": "只标题"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"text\",\"content\":{\"text\":\"只标题\"},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "title and description drop url",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D",
+        "url": "https://example.com/ignored"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"text\",\"content\":{\"text\":\"T\\nD\"},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "empty content masks description",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "title": "T",
+        "description": "D",
+        "content": ""
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"text\",\"content\":{\"text\":\"T\"},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "content without secret is a card",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]}}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "no html escaping",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "title": "<b>&",
+        "content": "x",
+        "url": "https://e.com/?a=1&b=<2>"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"<b>&\\nx\\n[查看详情](https://e.com/?a=1&b=<2>)\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"errcode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "code string zero fails",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"code\":\"0\"}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": false,
+        "message": "飞书返回错误：{\"code\":\"0\"}",
+        "raw": "{\"code\":\"0\"}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "null code falls through to StatusCode",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"code\":null,\"StatusCode\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"code\":null,\"StatusCode\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "StatusCode 200 fails",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"StatusCode\":200}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": false,
+        "message": "飞书返回错误：{\"StatusCode\":200}",
+        "raw": "{\"StatusCode\":200}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "non-json 200 succeeds",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "not json"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "not json",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "non-json 500 fails",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 500,
+        "body": "boom"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": false,
+        "message": "飞书返回错误：boom",
+        "raw": "boom",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "code zero with 500 status succeeds",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 500,
+        "body": "{\"code\":0}"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": true,
+        "message": "",
+        "raw": "{\"code\":0}",
+        "hasLatency": true
+      }
+    },
+    {
+      "name": "missing url",
+      "cfg": {},
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": null,
+        "requestBody": null,
+        "success": false,
+        "message": "缺少 Webhook 地址",
+        "raw": null,
+        "hasLatency": false
+      }
+    },
+    {
+      "name": "empty content masks description to empty",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc"
+      },
+      "msg": {
+        "description": "D",
+        "content": ""
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 200,
+        "body": "{\"errcode\":0}"
+      },
+      "expected": {
+        "requestURL": null,
+        "requestBody": null,
+        "success": false,
+        "message": "消息内容为空",
+        "raw": null,
+        "hasLatency": false
+      }
+    },
+    {
+      "name": "long body truncates message and raw",
+      "cfg": {
+        "url": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "secret": "lark-secret"
+      },
+      "msg": {
+        "content": "C"
+      },
+      "overrideTo": null,
+      "reply": {
+        "status": 500,
+        "body": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+      },
+      "expected": {
+        "requestURL": "http://placeholder/open-apis/bot/v2/hook/abc",
+        "requestBody": "{\"msg_type\":\"interactive\",\"card\":{\"config\":{\"wide_screen_mode\":true},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"C\"}}]},\"timestamp\":\"1700000000\",\"sign\":\"3K5KZdokND8ZKOA4MeLzCyzrEdEQGLkyTnklgWvOFGY=\"}",
+        "success": false,
+        "message": "飞书返回错误：yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "raw": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "hasLatency": true
+      }
+    }
+  ]
+}

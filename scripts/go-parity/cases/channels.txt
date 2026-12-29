@@ -1,0 +1,154 @@
+# channels group — T3.4 (channels management: CRUD + test send + channel token).
+# Every case must be 0 diff.
+#
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3211 NP_PARITY_GO_PORT=3311 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db channels
+#
+# Fixture notes
+# ------------
+# The seed database created by scripts/go-parity/seed-db.sh contains exactly one
+# user (root / 123456) with mustChangePassword=true. The session gate therefore
+# answers 403 PASSWORD_CHANGE_REQUIRED for every /api/channels route as root, so
+# this group cannot use #login:root:123456 to reach the channel handlers.
+# Instead the first two cases register a fresh account (POST /api/auth/register
+# creates users with mustChangePassword=false — auth.service.ts:78-89) and then
+# log in with it. Registration is enabled by default (options.service.ts:21
+# RegisterEnabled:'true') and e-mail verification is off by default (:23), so the
+# register call needs no verification_code.
+#
+# The script copies the database once per side, so both sides start from the same
+# empty Channel table and the two registered users get the same ids (2 and 3).
+# The Channel table is empty in the seed, whose AUTOINCREMENT sequence starts at
+# 1, so the first two creates below are ids 1 and 2 on BOTH sides: the literal
+# /api/channels/1 and /api/channels/2 paths are deterministic, not guesses.
+#
+# Rate budget: /api/auth/* is the critical bucket (20 requests per 20 minutes per
+# IP, rate-limit.ts:14-17). This group spends 4 of them: 2 registers and 2
+# logins. Every other case is /api/channels (300/min). Do not add auth cases
+# without recounting this budget.
+#
+# Masking policy
+# --------------
+#   #maskJson:.data.created_at       the Channel row is created at runtime on
+#                                    each side, so its ISO timestamp differs by
+#                                    milliseconds. Node renders toISOString, Go
+#                                    renders the same "yyyy-mm-ddThh:mm:ss.sssZ"
+#                                    shape (internal/modules/channels/view.go
+#                                    formatTimestamp); the format itself is
+#                                    asserted in Go by TestChannelTimestamps.
+#   #maskJson:.data.access_token     POST /{id}/token without a body returns a
+#                                    freshly generated 32-hex token: random on
+#                                    each side by design (only its shape can be
+#                                    compared, and that is done in Go tests).
+#   #maskJson:.data.user.created_at  the registered user row is created at
+#                                    runtime, unlike the seeded root row that
+#                                    auth.txt deliberately leaves unmasked.
+#   data.id is NOT masked: both sides allocate the same ids from the shared seed
+#   sequence, so an id mismatch is a real regression, not noise.
+#
+# Not covered here (see docs/qa-evidence/go-migration/t3.4-run.txt):
+#   - real delivery of /test for network adapters (would send a live message and
+#     depends on wall-clock latency); only the deterministic none/group paths and
+#     the disabled/not-found failure branches are replayed.
+#   - old channel token rejection after rotation: the parity harness cannot set
+#     an Authorization header, so rotation is asserted in Go by decrypting the
+#     stored accessToken before/after RotateToken (TestRotateTokenInvalidates).
+
+# 1. anonymous list — 401 UNAUTHORIZED from the session guard.
+GET /api/channels
+
+# 2. register the owner account (200, message-only envelope {message:"注册成功"}).
+POST /api/auth/register {"username":"chan-user","password":"parity-pass-1","display_name":"Chan User"}
+
+# 3. log in that account: 200 {data:{user,must_change_password:false}} plus one
+#    np_session cookie in jar "chan", reused by every remaining case.
+POST /api/auth/login {"username":"chan-user","password":"parity-pass-1"} #cookies:chan #maskJson:.data.user.created_at
+
+# 4. empty list: items [], page {page:1,page_size:1,total:0,total_pages:0}.
+GET /api/channels #cookies:chan
+
+# 5. create bark (id 1): secret is stored encrypted and echoed masked with the
+#    six-asterisk rule; access_token is null because no token was supplied.
+POST /api/channels {"type":"bark","name":"parity-bark","description":"parity","config":{"url":"https://api.day.app","secret":"e2e-push-key"}} #cookies:chan #maskJson:.data.created_at
+
+# 6. detail of id 1: same masked config, description round-trips.
+GET /api/channels/1 #cookies:chan #maskJson:.data.created_at
+
+# 7. brief list (brief=true): items carry only id/name/type/enabled — no config,
+#    no description, no created_at.
+GET /api/channels?brief=true #cookies:chan
+
+# 8. keyword filter (keyword=bark) matches by name substring.
+GET /api/channels?keyword=bark #cookies:chan #maskJson:.data.items[].created_at
+
+# 9. status_only update: only the enabled flag flips, everything else is kept.
+PATCH /api/channels/1 {"status_only":true,"enabled":false} #cookies:chan #maskJson:.data.created_at
+
+# 10. test a disabled channel: 403 CHANNEL_DISABLED (business failure, not 500).
+POST /api/channels/1/test #cookies:chan
+
+# 11. re-enable it.
+PATCH /api/channels/1 {"status_only":true,"enabled":true} #cookies:chan #maskJson:.data.created_at
+
+# 12. create a "none" channel (id 2): validation always passes, so this is the
+#     deterministic success path for the test endpoint below.
+POST /api/channels {"type":"none","name":"parity-none"} #cookies:chan #maskJson:.data.created_at
+
+# 13. test the none channel: 200 {data:{success:true,message:"已入库（不推送）",
+#     latency_ms:null,raw:null}} — no network, no clock.
+POST /api/channels/2/test #cookies:chan
+
+# 14. rotate with an explicit token: the plaintext is echoed back once.
+POST /api/channels/2/token {"token":"parity-token-A"} #cookies:chan
+
+# 15. rotate without a body: a new random 32-hex token is generated and echoed.
+POST /api/channels/2/token #cookies:chan #maskJson:.data.access_token
+
+# 16. partial config update on bark: the stored secret survives (blank/absent
+#     secret means "keep"), so config.secret is still masked, url changes.
+PATCH /api/channels/1 {"config":{"url":"https://example.com/hook"}} #cookies:chan #maskJson:.data.created_at
+
+# 17. rename onto an existing name: 422 DUPLICATE_NAME.
+PATCH /api/channels/1 {"name":"parity-none"} #cookies:chan
+
+# 18. config validation: bark requires the Push Key → 422 VALIDATION_FAILED with
+#     the per-field details map and the Chinese label text.
+POST /api/channels {"type":"bark","name":"no-secret"} #cookies:chan
+
+# 19. "email" is a reserved channel name for every non-email type: 422.
+POST /api/channels {"type":"none","name":"email"} #cookies:chan
+
+# 20. unknown channel type: 422 VALIDATION_FAILED "不支持的通道类型：nope".
+POST /api/channels {"type":"nope","name":"parity-nope"} #cookies:chan
+
+# 21. webhook must be HTTPS: 422 with the url field error.
+POST /api/channels {"type":"webhook","name":"hook-1","config":{"url":"http://example.com/x"}} #cookies:chan
+
+# 22. unknown id: 404 CHANNEL_NOT_FOUND (not 400/500).
+GET /api/channels/999 #cookies:chan
+# Q-06: invalid numeric IDs or list parameters must retain the resource envelope.
+PATCH /api/channels/9223372036854775808 {} #cookies:chan
+POST /api/channels/9223372036854775808/test #cookies:chan
+DELETE /api/channels/9223372036854775808 #cookies:chan
+GET /api/channels/9223372036854775808 #cookies:chan
+
+# 23. register a second account — it owns no channel, so case 25 proves ownership
+#     isolation for an existing id.
+POST /api/auth/register {"username":"intruder","password":"parity-pass-2"}
+
+# 24. log in as the second account into jar "other".
+POST /api/auth/login {"username":"intruder","password":"parity-pass-2"} #cookies:other #maskJson:.data.user.created_at
+
+# 25. someone else's channel id 2 → 404 CHANNEL_NOT_FOUND (existence is not leaked).
+GET /api/channels/2 #cookies:other
+
+# 26. delete id 1: message-only envelope {success:true,message:"通道已删除"} with
+#     no data key (envelope.interceptor.ts special case).
+DELETE /api/channels/1 #cookies:chan
+
+# 27. the deleted channel is gone: 404.
+GET /api/channels/1 #cookies:chan
+
+# 28. the list now holds exactly the remaining none channel.
+GET /api/channels #cookies:chan #maskJson:.data.items[].created_at

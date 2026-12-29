@@ -1,0 +1,53 @@
+# Request-body error classification (T3.12). Six measured Node states on three
+# endpoints, plus the authenticated ordering rows. Nothing is masked on purpose:
+# the point of this group is the exact status, code, message and details.
+#
+# Measured Node states (2026-11-25, seed db):
+#   no body, no Content-Type        → 422 (body) Required          (Zod pipe)
+#   empty body + JSON content-type  → 400 Body cannot be empty when ...
+#   malformed JSON                  → 400 Body is not valid JSON but ...
+#   JSON null                       → 422 (body) Expected object, received null
+#   JSON {}                         → 422 per-field Required       (Zod schemas)
+#   unsupported Content-Type        → 415 Unsupported Media Type / INTERNAL_ERROR
+#   body > 1 MiB                    → 413 Request body is too large / INTERNAL_ERROR
+#
+# Ordering rule this group pins: Fastify parses the body BEFORE routing and
+# before Nest's guards, so 400/415/413 preempt 401/403; guards (401), the D-02
+# password gate (403) and only then the Zod pipe (422).
+
+# ---- POST /api/auth/login — Zod-validated, no session guard ----------------
+POST /api/auth/login
+POST /api/auth/login #header:Content-Type:application/json
+POST /api/auth/login {
+POST /api/auth/login null
+POST /api/auth/login {}
+POST /api/auth/login <a/> #header:Content-Type:application/xml
+POST /api/auth/login #bodyPad:1048577
+
+# ---- POST /api/v1/push/{username} — pipe-less controller -------------------
+# Its Nest controller takes a bare @Body(): an absent or null body runs the
+# handler (CHANNEL_NOT_FOUND on the seed db) instead of failing Zod.
+POST /api/v1/push/root
+POST /api/v1/push/root #header:Content-Type:application/json
+POST /api/v1/push/root {
+POST /api/v1/push/root null
+POST /api/v1/push/root {}
+POST /api/v1/push/root <a/> #header:Content-Type:application/xml
+POST /api/v1/push/root #bodyPad:1048577
+
+# ---- POST /api/channels — anonymous: guards after the parse phase ----------
+POST /api/channels
+POST /api/channels #header:Content-Type:application/json
+POST /api/channels {
+POST /api/channels null
+POST /api/channels {}
+POST /api/channels <a/> #header:Content-Type:application/xml
+POST /api/channels #bodyPad:1048577
+
+# ---- POST /api/channels — authenticated root, mustChangePassword gate ------
+# Seed root has mustChangePassword=true, so the 403 gate answers after the parse
+# phase: parse errors are still 400/415/413, everything else is 403.
+POST /api/channels #login:root:123456
+POST /api/channels null #login:root:123456
+POST /api/channels {} #login:root:123456
+POST /api/channels { #login:root:123456

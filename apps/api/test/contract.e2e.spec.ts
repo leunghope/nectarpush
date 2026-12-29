@@ -1,4 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DeliveryService } from '../src/modules/push/delivery.service';
+import { Logger } from '@nestjs/common';
+import nodemailer from 'nodemailer';
+import { getSmtpOptions, setSmtpOptions } from '../src/common/smtp-state';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { getAdapter } from '../src/channels/registry';
+import { vi, afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bootstrap, call, cookieOf, loginRoot } from './helpers/app';
 import { PrismaService } from '../src/prisma/prisma.service';
 
@@ -287,6 +293,30 @@ describe('channels (contract: /api/channels, /api/channels/types)', () => {
     expect(gone.body?.code).toBe('CHANNEL_NOT_FOUND');
   });
 
+  it.each(['@all', 'a|b', '|'])('rejects selector name %s but permits legacy edits', async (name) => {
+    const prisma = (await bootstrap()).app.get(PrismaService);
+    const root = await prisma.user.findUniqueOrThrow({ where: { username: 'root' } });
+    const create = await call(base, '/api/channels', {
+      method: 'POST', cookie: rootCookie, body: JSON.stringify({ name, type: 'none' }),
+    });
+    expect(create.status).toBe(422);
+    expect(create.body?.code).toBe('CHANNEL_NAME_RESERVED');
+
+    const legacy = await prisma.channel.create({ data: { name, type: 'none', ownerId: root.id } });
+    const path = '/api/channels/' + legacy.id;
+    const patch = (value: string) => call(base, path, {
+      method: 'PATCH', cookie: rootCookie, body: JSON.stringify({ name: value, description: 'updated' }),
+    });
+    const kept = await patch(name);
+    expect(kept.body?.data).toMatchObject({ name, description: 'updated' });
+    expect((await patch('normal-name')).status).toBe(200);
+    const rejected = await patch(name);
+    expect(rejected.status).toBe(422);
+    expect(rejected.body?.code).toBe('CHANNEL_NAME_RESERVED');
+    expect((await call(base, path, { cookie: rootCookie })).body?.data).toMatchObject({ name: 'normal-name' });
+    expect((await call(base, path, { method: 'DELETE', cookie: rootCookie })).status).toBe(200);
+  });
+
   it('rejects the reserved channel name email', async () => {
     const res = await call(base, '/api/channels', {
       method: 'POST',
@@ -509,6 +539,24 @@ describe('messages + push (contract: /push/{username}, /api/messages)', () => {
     expect(retried.deliveries[0]).toMatchObject({ channel_name: 'q03-a', status: 'success' });
     expect(retried.deliveries[1]).toMatchObject({ channel_name: 'q03-b', status: 'failed' });
 
+    await call(base, `/api/channels/${idB}`, {
+      method: 'PATCH', cookie: rootCookie, body: JSON.stringify({ status_only: true, enabled: true }),
+    });
+    const send = vi.spyOn(getAdapter('none')!, 'send').mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { success: true };
+    });
+    try {
+      const replies = await Promise.all(Array.from({ length: 4 }, () =>
+        call(base, `/api/messages/${partialId}/retry`, { method: 'POST', cookie: rootCookie })));
+      expect(replies.some((r) => r.status === 200)).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      const final = await call(base, `/api/messages/${partialId}`, { cookie: rootCookie });
+      expect(final.body?.data).toMatchObject({ status: 'success' });
+    } finally {
+      send.mockRestore();
+    }
+
     // Nothing to retry -> 422, not a silent no-op.
     const okList = await call(base, '/api/messages?keyword=q03-ok', { cookie: rootCookie });
     const okId = (okList.body?.data as { items: Array<{ id: number }> }).items[0].id;
@@ -575,7 +623,10 @@ describe('messages + push (contract: /push/{username}, /api/messages)', () => {
       body: JSON.stringify({ name: 'q03-group2', type: 'group', config: { other: String(goneId) } }),
     });
     expect(group2.status).toBe(200);
-    await call(base, `/api/channels/${goneId}`, { method: 'DELETE', cookie: rootCookie });
+    const blocked = await call(base, `/api/channels/${goneId}`, { method: 'DELETE', cookie: rootCookie });
+    expect(blocked.status).toBe(422);
+    // Simulate a dangling reference imported from an older installation.
+    await (await bootstrap()).app.get(PrismaService).channel.delete({ where: { id: goneId } });
     const failed = await call(
       base,
       `/push/root?title=q03-failed&channel=q03-group2&async=true&token=${pushToken}`,
@@ -645,6 +696,29 @@ describe('messages + push (contract: /push/{username}, /api/messages)', () => {
       cookie: rootCookie,
       body: JSON.stringify({ key: 'SMTPServer', value: '' }),
     });
+  });
+
+  it('认证邮件发送失败时响应与日志不包含上游错误内容', async () => {
+    const auth = (await bootstrap()).app.get(AuthService);
+    const previous = getSmtpOptions();
+    const marker = 'smtp-private@example.invalid';
+    const transport = vi.spyOn(nodemailer, 'createTransport').mockImplementation(() => {
+      throw new Error(marker);
+    });
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      setSmtpOptions({ host: 'localhost', port: 9, account: marker, token: '' });
+      await expect(auth.sendEmailChangeCode('recipient@example.invalid')).rejects.toMatchObject({
+        code: 'SMTP_NOT_CONFIGURED', message: '邮件发送失败：请稍后重试或联系管理员',
+      });
+      expect(transport).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalled();
+      expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
+    } finally {
+      log.mockRestore();
+      transport.mockRestore();
+      setSmtpOptions(previous);
+    }
   });
 
   it('async without persistence permission returns 422 ASYNC_NOT_ALLOWED', async () => {
@@ -1133,6 +1207,39 @@ describe('message defect fixes (D-03/D-04/D-05)', () => {
     expect(numeric.body?.code).toBe('UNAUTHORIZED');
   });
 
+  it('FR-038 关闭公开正文后与未知 UUID 同为 404，状态与所有者详情保持可用', async () => {
+    const setRender = async (value: string) => {
+      const response = await call(base, '/api/options', {
+        method: 'PATCH', cookie: rootCookie, body: JSON.stringify({ key: 'MessageRenderEnabled', value }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const sent = await call<{ uuid: string }>(base, '/api/messages', {
+      method: 'POST', cookie: rootCookie, body: JSON.stringify({ channel: 'e2e-none', title: 'FR-038' }),
+    });
+    expect(sent.status).toBe(200);
+    const uuid = sent.body!.data.uuid;
+    const path = '/api/messages/' + uuid;
+    const prisma = (await bootstrap()).app.get(PrismaService);
+    const { id } = await prisma.message.findUniqueOrThrow({ where: { uuid } });
+    const missing = await call(base, '/api/messages/' + '0'.repeat(32));
+    expect(missing.status).toBe(404);
+    try {
+      await setRender('false');
+      for (const cookie of [undefined, rootCookie]) {
+        const denied = await call(base, path, { cookie });
+        expect(denied.status).toBe(404);
+        expect(denied.body).toEqual(missing.body);
+      }
+      expect((await call(base, path + '/status')).body?.data).toEqual({ uuid, status: 'success' });
+      expect((await call(base, '/api/messages/' + id, { cookie: rootCookie })).body?.data)
+        .toMatchObject({ uuid, title: 'FR-038' });
+    } finally {
+      await setRender('true');
+    }
+    expect((await call(base, path)).status).toBe(200);
+  });
+
   it('PATCH /api/messages/{id} edits failed messages but rejects delivered ones (D-05)', async () => {
     // a channel that always fails fast (port 1 refuses connections)
     await call(base, '/api/channels', {
@@ -1360,7 +1467,110 @@ describe('message clear-all scopes (阶段3 D-18)', () => {
   });
 });
 
+describe('delivery persistence and shutdown', () => {
+  it('does not dispatch before a delivery row exists and drains async work before disconnect', async () => {
+    const { app } = await bootstrap();
+    const prisma = app.get(PrismaService);
+    const service = app.get(DeliveryService);
+    const owner = await prisma.user.findUniqueOrThrow({ where: { username: 'root' } });
+    const channel = await prisma.channel.create({ data: { ownerId: owner.id, name: 'drain-test', type: 'none' } });
+    const params = {
+      ownerId: owner.id, username: owner.username, allowSaveMessage: true, allowSendEmailToOthers: false,
+      async: false, persist: true, to: channel.name, message: { title: 'drain' },
+    };
+    const send = vi.spyOn(getAdapter('none')!, 'send');
+    try {
+      await prisma.$executeRawUnsafe("CREATE TRIGGER fail_record BEFORE INSERT ON MessageDelivery BEGIN SELECT RAISE(ABORT,'injected'); END");
+      try {
+        await expect(service.send(params)).rejects.toThrow();
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        await prisma.$executeRawUnsafe('DROP TRIGGER fail_record');
+      }
+      const result = await service.send({ ...params, async: true });
+      await service.onModuleDestroy();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await prisma.message.findUnique({ where: { uuid: result.uuid } })).toMatchObject({ status: 'success' });
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it('keeps adapter exception details out of operational logs', async () => {
+    const { app } = await bootstrap();
+    const prisma = app.get(PrismaService);
+    const owner = await prisma.user.findUniqueOrThrow({ where: { username: 'root' } });
+    const channel = await prisma.channel.create({ data: { ownerId: owner.id, name: 'logging-test', type: 'none' } });
+    const send = vi.spyOn(getAdapter('none')!, 'send').mockRejectedValueOnce(new Error('private-marker'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const result = await app.get(DeliveryService).send({
+        ownerId: owner.id, username: owner.username, allowSaveMessage: false, allowSendEmailToOthers: false,
+        async: false, persist: false, to: channel.name, message: { title: 'adapter failure' },
+      });
+      expect(result.status).toBe('failed');
+      expect(warn).toHaveBeenCalledWith(`adapter failed: channel_id=${channel.id}`);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private-marker');
+    } finally {
+      warn.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it.each([
+    ['MessageDelivery', 'failed', 'pending', 'async deliver failed'],
+    ['Message', 'async_pending', 'success', 'async status write-back failed'],
+  ] as const)('keeps evidence without resending after a failed %s update', async (table, parent, child, logMessage) => {
+    const { app } = await bootstrap();
+    const prisma = app.get(PrismaService);
+    const service = app.get(DeliveryService);
+    const owner = await prisma.user.findUniqueOrThrow({ where: { username: 'root' } });
+    const channel = await prisma.channel.create({ data: { ownerId: owner.id, name: `fault-${table}`, type: 'none' } });
+    await prisma.$executeRawUnsafe(`CREATE TRIGGER fail_async BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'private-marker'); END`);
+    const send = vi.spyOn(getAdapter('none')!, 'send');
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const accepted = await service.send({
+        ownerId: owner.id, username: owner.username, allowSaveMessage: true, allowSendEmailToOthers: false,
+        async: true, persist: true, to: channel.name, message: { title: 'write-back' },
+      });
+      expect(accepted.status).toBe('async_pending');
+      await service.onModuleDestroy();
+      const row = await prisma.message.findUniqueOrThrow({ where: { uuid: accepted.uuid }, include: { deliveries: true } });
+      expect(row.status).toBe(parent);
+      expect(row.deliveries.map((d) => d.status)).toEqual([child]);
+      expect(log).toHaveBeenCalledWith(`${logMessage}: message_id=${row.id}`);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-marker');
+      await service.onApplicationBootstrap();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('未自动补发'));
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
+      send.mockRestore();
+      await prisma.$executeRawUnsafe('DROP TRIGGER fail_async');
+    }
+  });
+});
+
 describe('user soft-delete restore (D-06)', () => {
+  it('rolls back anonymization and resource cleanup together on failure', async () => {
+    const prisma = (await bootstrap()).app.get(PrismaService);
+    const user = await prisma.user.create({ data: { username: 'rollback', displayName: 'rollback' } });
+    const ownerId = user.id;
+    await prisma.channel.create({ data: { ownerId, name: 'keep', type: 'none' } });
+    await prisma.webhook.create({ data: { ownerId, name: 'keep', link: 'rollback', targetChannel: 'keep' } });
+    await prisma.$executeRawUnsafe("CREATE TRIGGER fail_cleanup BEFORE DELETE ON Webhook BEGIN SELECT RAISE(ABORT,'injected'); END");
+    try {
+      await expect(prisma.softDeleteAccount(ownerId)).rejects.toThrow();
+      expect(await prisma.user.findUnique({ where: { id: ownerId } })).toMatchObject({ username: 'rollback', deletedAt: null });
+      expect(await prisma.channel.count({ where: { ownerId } })).toBe(1);
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER fail_cleanup');
+    }
+  });
+
   it('include_deleted lists soft-deleted users and restore reactivates them', async () => {
     const create = await call(base, '/api/users', {
       method: 'POST',
@@ -1369,9 +1579,24 @@ describe('user soft-delete restore (D-06)', () => {
     });
     const id = (create.body?.data as Record<string, unknown>).id as number;
 
+    const prisma = (await bootstrap()).app.get(PrismaService);
+    const channel = await prisma.channel.create({ data: { ownerId: id, name: 'legacy', type: 'none' } });
+    await prisma.oAuthBinding.create({ data: { userId: id, provider: 'github', oauthId: 'restore-test' } });
+    await prisma.webhook.create({ data: { ownerId: id, name: 'hook', link: 'restore-test', targetChannel: channel.name } });
+    const message = await prisma.message.create({ data: {
+      ownerId: id, uuid: 'restore-test', channelId: channel.id, channelName: channel.name, channelType: channel.type,
+    } });
+    async function checkResources() {
+      expect(await prisma.channel.count({ where: { ownerId: id } })).toBe(0);
+      expect(await prisma.webhook.count({ where: { ownerId: id } })).toBe(0);
+      expect(await prisma.oAuthBinding.count({ where: { userId: id } })).toBe(0);
+      expect(await prisma.message.findUnique({ where: { id: message.id } })).toMatchObject({ ownerId: id, channelId: null });
+    }
+
     const del = await call(base, `/api/users/${id}`, { method: 'DELETE', cookie: rootCookie });
     expect(del.body).toMatchObject({ success: true, message: '用户已删除' });
 
+    await checkResources();
     const gone = await call(base, `/api/users/${id}`, { cookie: rootCookie });
     expect(gone.status).toBe(404);
     expect(gone.body?.code).toBe('USER_NOT_FOUND');
@@ -1393,6 +1618,7 @@ describe('user soft-delete restore (D-06)', () => {
       body: JSON.stringify({}),
     });
     expect(restore.status).toBe(200);
+    await checkResources();
     const restored = restore.body?.data as Record<string, unknown>;
     expect(restored.status).toBe('active');
     expect(restored.deleted_at).toBe(null);
@@ -2074,6 +2300,38 @@ describe('password reset self-set (阶段3 D-06)', () => {
     // 校验失败不消耗 token：随后可正常重置
     const ok = await confirm({ email, token, new_password: newPassword, new_password_confirm: newPassword });
     expect(ok.status).toBe(200);
+  });
+
+  it('rolls back a failed password write, then accepts exactly one concurrent confirmation', async () => {
+    const token = await freshResetToken();
+    const body = { email, token, new_password: newPassword, new_password_confirm: newPassword };
+    await prisma.$executeRawUnsafe("CREATE TRIGGER fail_reset BEFORE UPDATE OF passwordHash ON User BEGIN SELECT RAISE(ABORT,'injected'); END");
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const failed = await confirm(body);
+      expect(failed.status).toBe(500);
+      expect(failed.body?.code).toBe('INTERNAL_ERROR');
+      expect(failed.raw).not.toContain('injected');
+      expect(log).toHaveBeenCalledWith('unhandled error: PrismaClientKnownRequestError');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('injected');
+      expect(await prisma.emailCode.count({ where: { email, token, used: false } })).toBe(1);
+    } finally {
+      log.mockRestore();
+      await prisma.$executeRawUnsafe('DROP TRIGGER fail_reset');
+    }
+    const results = await Promise.all([confirm(body), confirm(body)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 422]);
+    expect(results.find((r) => r.status === 422)?.body?.code).toBe('VALIDATION_FAILED');
+  });
+
+  it('allows only one concurrent consumer of the same email verification code', async () => {
+    const auth = (await bootstrap()).app.get(AuthService);
+    const data = { email, purpose: 'change_email', code: '456789', expiresAt: new Date(Date.now() + 60000) };
+    await prisma.emailCode.create({ data });
+    const consume = () => auth.consumeEmailCode(email, data.code, data.purpose);
+    const results = await Promise.allSettled([consume(), consume()]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ code: 'VALIDATION_FAILED' });
   });
 
   it('invalid token rejected', async () => {

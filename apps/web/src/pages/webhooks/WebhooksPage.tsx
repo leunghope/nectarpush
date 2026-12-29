@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
@@ -22,6 +23,7 @@ export function WebhooksPage() {
   useDocumentTitle('Webhook');
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const [deleting, setDeleting] = useState(false);
 
   const q = useQuery({
     queryKey: ['webhooks'],
@@ -39,12 +41,15 @@ export function WebhooksPage() {
       danger: true,
     });
     if (!ok) return;
+    setDeleting(true);
     try {
       await call(api.DELETE('/api/webhooks/{id}', { params: { path: { id: w.id } } }));
       toast.success('Webhook 已删除');
-      qc.invalidateQueries({ queryKey: ['webhooks'] });
+      await qc.invalidateQueries({ queryKey: ['webhooks'] });
     } catch (err) {
       toast.error(errMessage(err));
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -110,7 +115,10 @@ export function WebhooksPage() {
                     <td><span className="tag">POST</span></td>
                     <td className="muted-text">{ruleSummary(w)}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <Link className="table-link" to={`/webhooks/${w.id}/edit`}>编辑</Link>
+                      <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
+                        <Link className="table-link" to={`/webhooks/${w.id}/edit`}>编辑</Link>
+                        <button className="btn btn-sm btn-ghost text-danger" disabled={deleting} onClick={() => remove(w)}>删除</button>
+                      </div>
                     </td>
                   </tr>
                 ))}

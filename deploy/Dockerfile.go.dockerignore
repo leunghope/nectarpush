@@ -1,0 +1,32 @@
+# Only the Web workspace and Go build inputs belong in this context.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages/shared/package.json
+!packages/shared/src/**
+!apps/web/package.json
+!apps/web/index.html
+!apps/web/*.config.*
+!apps/web/tsconfig.json
+!apps/web/public/**
+!apps/web/src/**
+!apps/api-go/go.mod
+!apps/api-go/go.sum
+!apps/api-go/api/**
+!apps/api-go/cmd/**
+!apps/api-go/internal/**
+
+# Never embed local output, test data or credentials.
+**/node_modules
+**/dist
+**/data
+**/backups
+**/.np-restore-*
+**/*.tsbuildinfo
+**/embedmeta_gen.go
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.key
+**/*.pem

@@ -132,7 +132,6 @@
 .skeleton { background: var(--muted); border-radius: var(--radius-xs); animation: np-shimmer 1.6s ease-in-out infinite; }
 .skeleton-line { height: 12px; margin-bottom: 10px; }
 .skeleton-line:last-child { margin-bottom: 0; }
-.skeleton-card { height: 112px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .skeleton-row { height: 43px; border-bottom: 1px solid var(--line); border-radius: 0; }
 @keyframes np-shimmer { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.9; } }
 

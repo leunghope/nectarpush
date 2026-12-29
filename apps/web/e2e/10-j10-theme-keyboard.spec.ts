@@ -1,8 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-const SCREENSHOT_DIR = resolve(process.cwd(), '../../docs/qa-evidence/screenshots');
+import { exportingEvidence, screenshotOptions } from './evidence';
 
 /**
  * J10 — 双主题 / 响应式 / 键盘可用性（PRD NFR 可用性，PROTOTYPE_AUDIT 主题与断点）。
@@ -32,13 +29,12 @@ test('J10a 双主题持久化，刷新无闪烁', async ({ page }) => {
 });
 
 test('J10b 响应式 1440/1280/1024/768 无横向溢出', async ({ page }) => {
-  mkdirSync(SCREENSHOT_DIR, { recursive: true });
-
+  if (exportingEvidence) await page.clock.setFixedTime(new Date(2026, 0, 15, 12));
   for (const width of [1440, 1280, 1024, 768]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/');
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible();
-    await page.screenshot({ path: join(SCREENSHOT_DIR, `J10-workbench-${width}.png`) });
+    await page.screenshot(screenshotOptions(`J10-workbench-${width}.png`));
 
     if (width >= 1280) await expect(page.locator('.topbar')).toBeVisible();
     else await expect(page.locator('.topbar')).toBeHidden();

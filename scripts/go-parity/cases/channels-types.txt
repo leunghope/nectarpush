@@ -1,0 +1,4 @@
+# channels-types 组：适配器注册表元数据（16 个 type 的顺序与字段）
+# /api/channels/types 需要登录态；用 seed 库的 root/123456（见 seed-db.sh 头注释）。
+GET /api/channels/types #login:root:123456
+GET /api/channels/types

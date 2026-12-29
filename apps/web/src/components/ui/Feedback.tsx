@@ -20,16 +20,6 @@ export function SkeletonRows({ rows = 5 }: { rows?: number }) {
   );
 }
 
-export function SkeletonCards({ count = 3 }: { count?: number }) {
-  return (
-    <div className="channel-grid" aria-hidden="true">
-      {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="skeleton skeleton-card" />
-      ))}
-    </div>
-  );
-}
-
 export function Empty({
   icon = 'inbox',
   title,

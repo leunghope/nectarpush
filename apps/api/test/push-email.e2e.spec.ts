@@ -104,9 +104,20 @@ describe('push email-to-others (阶段3 D-08)', () => {
     expect(res.body?.message).toBe('邮件服务未配置');
     // 消息记录的 to 字段为收件人邮箱（而非通道选择器）
     const list = await call(base, '/api/messages', { cookie: userCookie });
-    const items = (list.body?.data as { items: Array<{ to: string | null; title: string | null }> }).items;
+    const items = (list.body?.data as { items: Array<{ id: number; to: string | null; title: string | null }> }).items;
     const row = items.find((m) => m.title === 'D08 已授权');
     expect(row?.to).toBe('other@example.com');
+    const resend = () => call(base, `/api/messages/${row!.id}/resend`, { method: 'POST', cookie: userCookie });
+    expect((await resend()).body?.message).toBe('邮件服务未配置');
+    const grantAccess = (action: string) => call(base, `/api/users/${userId}/manage`, {
+      method: 'POST', cookie: rootCookie, body: JSON.stringify({ action }),
+    });
+    await grantAccess('disallow_send_email_to_others');
+    expect((await resend()).status).toBe(403);
+    expect((await call(base, '/api/messages', {
+      method: 'POST', cookie: userCookie, body: JSON.stringify({ channel: 'mail', to: 'other@example.com', title: 'console' }),
+    })).status).toBe(403);
+    await grantAccess('allow_send_email_to_others');
   });
 
   it('push without to still targets the bound mailbox (no regression)', async () => {
@@ -123,6 +134,10 @@ describe('push email-to-others (阶段3 D-08)', () => {
     }
     const limited = await push('mailuser', { channel: 'mail', to: 'victim-last@example.com', title: 'D08 超限' });
     expect(limited.status).toBe(429);
+    const consoleSend = await call(base, '/api/messages', {
+      method: 'POST', cookie: userCookie, body: JSON.stringify({ channel: 'mail', to: 'other@example.com', title: 'console' }),
+    });
+    expect(consoleSend.status).toBe(429);
     expect(limited.body).toMatchObject({ success: false, code: 'RATE_LIMITED' });
     // 发本人邮箱不受该桶限制
     const self = await push('mailuser', { channel: 'mail', to: 'bound@example.com', title: 'D08 本人不限流' });
@@ -211,7 +226,7 @@ describe('push email-to-others (阶段3 D-08)', () => {
     expect(res.status).toBe(200);
     expect(res.body?.message).toBe('邮件服务未配置');
     const list = await call(base, '/api/messages', { cookie: userCookie });
-    const items = (list.body?.data as { items: Array<{ to: string | null; title: string | null }> }).items;
+    const items = (list.body?.data as { items: Array<{ id: number; to: string | null; title: string | null }> }).items;
     expect(items.find((m) => m.title === 'D08 默认通道')?.to).toBe('default-recipient@example.com');
   });
 });

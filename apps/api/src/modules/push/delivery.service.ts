@@ -1,13 +1,16 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OptionsService } from '../options/options.service';
 import { ChannelsService } from '../channels/channels.service';
 import { getAdapter } from '../../channels/registry';
 import { sseBroadcast } from '../../realtime/sse-hub';
 import { ApiError } from '../../common/errors';
+import { consumeRateLimit } from '../../common/rate-limit';
 import { randomToken } from '../../common/crypto';
 import type { AdapterCtx, PushMessage } from '../../channels/adapter.interface';
 import { Channel } from '@prisma/client';
+
+export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export interface SendParams {
   ownerId: number;
@@ -42,7 +45,33 @@ interface DeliveryOutcome {
 }
 
 @Injectable()
-export class DeliveryService {
+export class DeliveryService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly pending = new Set<Promise<void>>();
+
+  async onApplicationBootstrap() {
+    const count = await this.prisma.message.count({
+      where: { OR: [
+        { status: { in: ['pending', 'async_pending'] } },
+        { deliveries: { some: { status: 'pending' } } },
+      ] },
+    });
+    if (count) this.logger.warn(`检测到 ${count} 条未完成消息，请人工核对，未自动补发`);
+  }
+
+  async onModuleDestroy() {
+    if (!this.pending.size) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.pending]),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); }),
+      ]);
+      if (this.pending.size) this.logger.warn(`停机等待超时，仍有 ${this.pending.size} 条异步任务`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private readonly logger = new Logger('Delivery');
 
   constructor(
@@ -51,9 +80,58 @@ export class DeliveryService {
     private readonly channels: ChannelsService,
   ) {}
 
+  private readonly audit = new Logger('EmailAudit');
+
+  async sendSelected(params: SendParams, channelRow: Channel | null, to: string, pinned = false) {
+    const channelName = params.to;
+    const user = { id: params.ownerId, username: params.username, allowSendEmailToOthers: params.allowSendEmailToOthers };
+    // D-08 收件人模式：目标通道为 email 且 to 为邮箱地址时，to 作为收件人
+    // （overrideTo），通道选择即 channel/默认通道；其余情况 to 仍是通道选择器。
+    // 门控与限流在发送前执行，返回规范错误信封，不依赖适配器 success:false。
+    let overrideTo: string | undefined;
+    let effectiveTo = to || channelName;
+    const trimmedTo = to.trim();
+    if (trimmedTo && EMAIL_RE.test(trimmedTo) && channelRow?.type === 'email') {
+      overrideTo = trimmedTo;
+      effectiveTo = channelName;
+      const bound = (this.channels.decryptConfig(channelRow.config).account_id ?? '').trim();
+      const isOther = overrideTo !== bound;
+      const now = () => new Date().toISOString();
+      if (isOther && !user.allowSendEmailToOthers) {
+        this.audit.warn(
+          `deny sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} reason=permission time=${now()}`,
+        );
+        throw new ApiError('FORBIDDEN', '管理员未允许向他人邮箱发送邮件');
+      }
+      if (isOther) {
+        // 更严限流：按发送者（而非 IP）计桶，防获授权账号滥发。
+        const retryAfter = consumeRateLimit('emailToOthers', `user:${user.id}`);
+        if (retryAfter !== null) {
+          this.audit.warn(
+            `deny sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} reason=rate_limited retry_after=${retryAfter}s time=${now()}`,
+          );
+          throw new ApiError('RATE_LIMITED', `向他人邮箱发信过于频繁，请 ${retryAfter} 秒后再试`);
+        }
+      }
+      this.audit.log(
+        `send sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} to_others=${isOther} time=${now()}`,
+      );
+    }
+
+    const outcome = await this.send({ ...params, to: effectiveTo, overrideTo }, pinned || overrideTo ? channelRow : null);
+    if (overrideTo) {
+      this.audit.log(
+        `result sender=${user.username}#${user.id} recipient=${overrideTo} channel=${channelName} status=${outcome.status} time=${new Date().toISOString()}`,
+      );
+    }
+
+    return outcome;
+  }
+
   /** Full pipeline: resolve targets -> persist -> deliver -> aggregate -> SSE. */
-  async send(params: SendParams): Promise<SendOutcome> {
-    const targets = await this.resolveTargets(params.ownerId, params.to);
+  async send(params: SendParams, pinned: Channel | null = null): Promise<SendOutcome> {
+    if (pinned && !pinned.enabled) throw new ApiError('CHANNEL_DISABLED', `渠道 ${pinned.name} 已被禁用`);
+    const targets = pinned ? [pinned] : await this.resolveTargets(params.ownerId, params.to);
     const persist = this.canPersist(params);
 
     if (params.async && !persist) {
@@ -96,12 +174,14 @@ export class DeliveryService {
       // converge once delivery settles (AC-044): async_pending -> success/
       // partial/failed. Without the write-back the row stayed async_pending
       // forever even when every delivery succeeded (defect Q-03).
-      void this.deliverAll(params, targets, messageRow?.id ?? null, uuid)
+      const task = this.deliverAll(params, targets, messageRow?.id ?? null, uuid)
         .then((outcomes) => this.convergeAsync(messageRow?.id ?? null, outcomes))
-        .catch((e) => {
-          this.logger.error(`async deliver failed: ${(e as Error).message}`);
+        .catch(() => {
+          this.logger.error(`async deliver failed: message_id=${messageRow?.id}`);
           return this.convergeAsync(messageRow?.id ?? null, null);
         });
+      this.pending.add(task);
+      void task.finally(() => this.pending.delete(task));
       return { uuid, status: 'async_pending', message: '' };
     }
 
@@ -127,117 +207,9 @@ export class DeliveryService {
     const status = outcomes === null ? 'failed' : this.aggregate(outcomes);
     try {
       await this.prisma.message.update({ where: { id: messageId }, data: { status } });
-    } catch (e) {
-      this.logger.error(`async status write-back failed: ${(e as Error).message}`);
+    } catch {
+      this.logger.error(`async status write-back failed: message_id=${messageId}`);
     }
-  }
-
-  /**
-   * Channel test send. Group channels fan out to their children — the adapter
-   * itself never sends (the send pipeline owns fan-out), so testing a group
-   * used to always fail with a developer-facing message.
-   */
-  async testChannel(
-    channel: Channel,
-    overrideTo?: string,
-  ): Promise<{ success: boolean; message: string; latency_ms: number | null; raw: string | null }> {
-    if (channel.type === 'group') return this.testGroupChannel(channel, overrideTo);
-
-    const adapter = getAdapter(channel.type);
-    if (!adapter) return { success: false, message: `不支持的通道类型：${channel.type}`, latency_ms: null, raw: null };
-    const owner = await this.prisma.user.findUnique({ where: { id: channel.ownerId } });
-    const cfg = this.channels.decryptConfig(channel.config);
-    const result = await adapter.send(cfg, {
-      title: 'NectarPush 测试消息',
-      description: '这是一条测试消息，如果你看到了说明通道配置正确',
-      renderMode: 'markdown',
-    }, {
-      userId: channel.ownerId,
-      username: owner?.username ?? '',
-      allowSendEmailToOthers: owner?.allowSendEmailToOthers ?? false,
-      channelName: channel.name,
-      overrideTo,
-    });
-    return {
-      success: result.success,
-      message: result.message ?? '',
-      latency_ms: result.latencyMs ?? null,
-      raw: result.raw ?? null,
-    };
-  }
-
-  /**
-   * Group test send: fan out to the configured children and aggregate like a
-   * real delivery, but report every child's own result so the user can see
-   * exactly which member of the group is broken.
-   */
-  private async testGroupChannel(
-    channel: Channel,
-    overrideTo?: string,
-  ): Promise<{ success: boolean; message: string; latency_ms: number | null; raw: string | null }> {
-    const childIds = this.groupChildIds(channel);
-    if (childIds.length === 0) {
-      return { success: false, message: '群组未配置子通道', latency_ms: null, raw: null };
-    }
-    const children = await this.prisma.channel.findMany({
-      where: { id: { in: childIds }, ownerId: channel.ownerId },
-      orderBy: { id: 'asc' },
-    });
-    const owner = await this.prisma.user.findUnique({ where: { id: channel.ownerId } });
-    const started = Date.now();
-
-    const lines: string[] = [];
-    let okCount = 0;
-    for (const child of children) {
-      if (!child.enabled) {
-        lines.push(`${child.name}（${child.type}）：已禁用，已跳过`);
-        continue;
-      }
-      const adapter = getAdapter(child.type);
-      if (!adapter) {
-        lines.push(`${child.name}（${child.type}）：不支持的通道类型`);
-        continue;
-      }
-      const res = await adapter.send(
-        this.channels.decryptConfig(child.config),
-        {
-          title: 'NectarPush 测试消息',
-          description: '这是一条测试消息，如果你看到了说明通道配置正确',
-          renderMode: 'markdown',
-        },
-        {
-          userId: channel.ownerId,
-          username: owner?.username ?? '',
-          allowSendEmailToOthers: owner?.allowSendEmailToOthers ?? false,
-          channelName: child.name,
-          overrideTo,
-        },
-      );
-      if (res.success) okCount += 1;
-      lines.push(`${child.name}（${child.type}）：${res.success ? '成功' : `失败 - ${res.message ?? '未知错误'}`}`);
-    }
-
-    const missing = childIds.filter((id) => !children.some((c) => c.id === id));
-    if (missing.length > 0) lines.push(`已失效的子通道 id：${missing.join(',')}`);
-
-    return {
-      success: okCount > 0 && okCount === children.filter((c) => c.enabled).length,
-      message: lines.join('\n'),
-      latency_ms: Date.now() - started,
-      raw: null,
-    };
-  }
-
-  /** Child channel ids of a group channel, de-duplicated, in config order. */
-  private groupChildIds(channel: Channel): number[] {
-    if (channel.type !== 'group') return [];
-    const ids = (this.channels.decryptConfig(channel.config).other ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map(Number)
-      .filter((n) => Number.isFinite(n));
-    return [...new Set(ids)];
   }
 
   private async resolveTargets(ownerId: number, to: string): Promise<Channel[]> {
@@ -287,10 +259,11 @@ export class DeliveryService {
         });
         continue;
       }
-      await this.prisma.messageDelivery.update({
-        where: { id: row.id },
+      const claim = await this.prisma.messageDelivery.updateMany({
+        where: { id: row.id, messageId, status: 'failed' },
         data: { status: 'pending', error: null },
       });
+      if (!claim.count) continue;
       const r = await this.sendViaAdapter(params, channel, '');
       const latencyMs = Date.now() - started;
       const status: 'success' | 'failed' = r.ok ? 'success' : 'failed';
@@ -344,7 +317,7 @@ export class DeliveryService {
     messageId: number | null,
     uuid: string,
   ): Promise<DeliveryOutcome[]> {
-    const childIds = this.groupChildIds(group);
+    const childIds = this.channels.groupChildIds(group);
     if (childIds.length === 0) {
       return [await this.failDelivery(params, messageId, group.id, group.name, '群组未配置子通道')];
     }
@@ -446,7 +419,7 @@ export class DeliveryService {
       const r = await adapter.send(cfg, params.message, ctx);
       return { ok: r.success, err: r.message };
     } catch (e) {
-      this.logger.warn(`adapter ${channel.type} threw: ${(e as Error).message}`);
+      this.logger.warn(`adapter failed: channel_id=${channel.id}`);
       return { ok: false, err: (e as Error).message };
     }
   }

@@ -1,0 +1,155 @@
+# webhooks group — T3.8 (webhooks management: /api/webhooks CRUD).
+# Every case must be 0 diff.
+#
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3241 NP_PARITY_GO_PORT=3341 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db webhooks
+#
+# Fixture notes
+# ------------
+# /tmp/np-seed.db holds exactly one user (root / 123456) with
+# mustChangePassword=true, so the session gate answers 403
+# PASSWORD_CHANGE_REQUIRED for every /api/webhooks route. The group therefore
+# registers a fresh account (register creates mustChangePassword=false) and logs
+# in with it, exactly like cases/channels.txt. The script copies the database
+# once per side, so both sides allocate the same ids (user 2, channel 1,
+# webhook 1) and the literal /api/webhooks/1 paths below are deterministic.
+#
+# The Option table is empty in the seed, so ServerAddress is unset and
+# trigger_url falls back to `http://127.0.0.1:<PORT>` using each side's own
+# PORT — the fallback shape is asserted, its value is masked (see below).
+#
+# Rate budget: /api/auth/* is the critical bucket (20 per 20 minutes per IP).
+# This group spends 4 of them (2 registers, 2 logins). Everything else is
+# /api/webhooks or /api/channels (default bucket, 300/min).
+#
+# Masking policy
+# --------------
+#   #maskJson:.data.created_at          created at runtime on each side; Node
+#                                       renders row.createdAt.toISOString() and
+#                                       Go renders the same
+#                                       "yyyy-mm-ddThh:mm:ss.sssZ" shape
+#                                       (internal/modules/webhooks/view.go
+#                                       formatTimestamp). The shape itself is
+#                                       asserted in Go by TestListWebhooks.
+#   #maskJson:.data.link                randomToken(16): 32 hex characters,
+#                                       random on each side by design. Only the
+#                                       shape can match, and Go asserts it in
+#                                       TestCreateWebhook.
+#   #maskJson:.data.trigger_url         embeds the masked link and each side's
+#                                       own PORT in the 127.0.0.1 fallback.
+#   data.id / data.name / data.target_channel / data.enabled / extract_rule /
+#   construct_rule are NOT masked: they are deterministic and a mismatch is a
+#   real regression.
+#
+# Deliberately NOT covered (see docs/qa-evidence/go-migration/t3.8-run.txt):
+#   - `POST /api/webhooks` with `construct_rule` ABSENT: the generated Go request
+#     struct types ConstructRule as a value (`WebhookConstructRule`, not a
+#     pointer), so Go cannot distinguish "absent" from "{}"; it accepts both
+#     while Node answers 422 Required for the absent form. The `{}` form (what
+#     the web UI sends when every template field is blank) IS covered below.
+#   - `POST /api/webhooks` with `name: ""`: Zod distinguishes absent ("Required")
+#     from empty ("String must contain at least 1 character(s)"), the generated
+#     value struct does not; Go reports "Required" for both. Same convention as
+#     the channels module.
+#   - reserved webhook names: no such rule exists in the Node service (the
+#     CHANNEL_NAME_RESERVED check lives in channels only).
+#   - the public trigger: see cases/webhooks-trigger.txt.
+
+# 1. anonymous list — 401 UNAUTHORIZED from the session guard.
+GET /api/webhooks
+
+# 2. register the owner account.
+POST /api/auth/register {"username":"hook-user","password":"parity-pass-1","display_name":"Hook User"}
+
+# 3. log in that account into jar "hook".
+POST /api/auth/login {"username":"hook-user","password":"parity-pass-1"} #cookies:hook #maskJson:.data.user.created_at
+
+# 4. empty list: items [], page {page:1,page_size:1,total:0,total_pages:0}.
+GET /api/webhooks #cookies:hook
+
+# 5. create the target channel (id 1, type none so a trigger can never send
+#    anything over the network).
+POST /api/channels {"type":"none","name":"hook-none"} #cookies:hook #maskJson:.data.created_at
+
+# 6. create a webhook (id 1): 200 with the full view; enabled defaults to true.
+POST /api/webhooks {"name":"hook-ci","target_channel":"hook-none","extract_rule":{"repo":"repository.full_name","who":"sender.login"},"construct_rule":{"title":"CI: $repo","description":"by $who"}} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 7. list: one item, single-page meta.
+GET /api/webhooks #cookies:hook #maskJson:.data.items[].created_at #maskJson:.data.items[].link #maskJson:.data.items[].trigger_url
+
+# 8. keyword filter matches the name substring.
+GET /api/webhooks?keyword=ci #cookies:hook #maskJson:.data.items[].created_at #maskJson:.data.items[].link #maskJson:.data.items[].trigger_url
+
+# 9. detail of id 1.
+GET /api/webhooks/1 #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 10. partial update: only the name changes.
+PATCH /api/webhooks/1 {"name":"hook-ci2"} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 11. empty PATCH body: nothing to change, the row round-trips unchanged.
+PATCH /api/webhooks/1 {} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 12. rewrite both rule objects.
+PATCH /api/webhooks/1 {"extract_rule":{"repo":"repository.full_name"},"construct_rule":{"content":"body $repo"}} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 13. status_only=true ignores every other field in the body: the name stays
+#     "hook-ci2" and only enabled flips.
+PATCH /api/webhooks/1?status_only=true {"status_only":true,"enabled":false,"name":"ignored"} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 14. status_only without an enabled field keeps the stored false flag.
+PATCH /api/webhooks/1 {"status_only":true} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 15. back to enabled.
+PATCH /api/webhooks/1 {"status_only":true,"enabled":true} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 16. duplicate name: 422 DUPLICATE_NAME.
+POST /api/webhooks {"name":"hook-ci2","target_channel":"hook-none","extract_rule":{},"construct_rule":{}} #cookies:hook
+
+# 17. unknown target channel: 404 CHANNEL_NOT_FOUND, checked BEFORE the
+#     duplicate-name check (the name here is free).
+POST /api/webhooks {"name":"fresh","target_channel":"ghost","extract_rule":{},"construct_rule":{}} #cookies:hook
+
+# 18. missing extract_rule: 422 VALIDATION_FAILED "extract_rule Required".
+POST /api/webhooks {"name":"no-rules","target_channel":"hook-none","construct_rule":{}} #cookies:hook
+
+# 19. name longer than 20 characters: 422 with the Zod bound message.
+POST /api/webhooks {"name":"aaaaaaaaaaaaaaaaaaaaa","target_channel":"hook-none","extract_rule":{},"construct_rule":{}} #cookies:hook
+
+# 20. construct_rule {} is valid (what the web UI sends when all templates are
+#     blank) and is echoed back as an empty object.
+POST /api/webhooks {"name":"blank-tpl","target_channel":"hook-none","extract_rule":{},"construct_rule":{}} #cookies:hook #maskJson:.data.created_at #maskJson:.data.link #maskJson:.data.trigger_url
+
+# 21. unknown id: 404 WEBHOOK_NOT_FOUND (not 400/500).
+GET /api/webhooks/999 #cookies:hook
+# Q-06: invalid numeric IDs or list parameters must retain the resource envelope.
+GET /api/webhooks/9223372036854775808 #cookies:hook
+
+# 22. register a second account that owns no webhook, for the ownership cases.
+POST /api/auth/register {"username":"hook-intruder","password":"parity-pass-2"}
+
+# 23. log in the second account into jar "other".
+POST /api/auth/login {"username":"hook-intruder","password":"parity-pass-2"} #cookies:other #maskJson:.data.user.created_at
+
+# 24. someone else's webhook id 1 → 404 WEBHOOK_NOT_FOUND (existence is not
+#     leaked).
+GET /api/webhooks/1 #cookies:other
+
+# 25. someone else's webhook cannot be patched either → 404.
+PATCH /api/webhooks/1 {"name":"stolen"} #cookies:other
+
+# 26. someone else's webhook cannot be deleted → 404.
+DELETE /api/webhooks/1 #cookies:other
+
+# 27. delete id 1: message-only envelope {success:true,message:"Webhook 已删除"}
+#     with NO data key (envelope.interceptor.ts special case).
+DELETE /api/webhooks/1 #cookies:hook
+
+# 28. the deleted webhook is gone: 404.
+GET /api/webhooks/1 #cookies:hook
+
+# 29. a second delete answers 404 as well.
+DELETE /api/webhooks/1 #cookies:hook
+
+# 30. the list keeps only the other row (blank-tpl, id 2).
+GET /api/webhooks #cookies:hook #maskJson:.data.items[].created_at #maskJson:.data.items[].link #maskJson:.data.items[].trigger_url

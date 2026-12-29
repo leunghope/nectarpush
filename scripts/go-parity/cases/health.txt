@@ -1,0 +1,6 @@
+# health group — T2.1 gate: liveness + version parity, both sides 200.
+#
+# uptime_seconds is measured from each process start, so the two sides can
+# never agree on it; mask it per-case instead of excluding the whole response.
+GET /api/health #mask:uptime_seconds
+GET /api/version

@@ -1,3 +1,4 @@
+import { useBriefChannels } from '@/hooks/channels';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5,7 +6,7 @@ import { api, call } from '@/api/client';
 import { errMessage } from '@/lib/errors';
 import { useDocumentTitle } from '@/hooks/misc';
 import { toast } from '@/stores/ui';
-import type { Channel, ChannelListData, Webhook, WebhookConstructRule } from '@nectarpush/shared';
+import type { Channel, Webhook, WebhookConstructRule } from '@nectarpush/shared';
 import { PageHead, Alert, SkeletonRows } from '@/components/ui/Feedback';
 import { Field, Switch } from '@/components/ui/Field';
 import { CopyButton } from '@/components/ui/CopyButton';
@@ -26,10 +27,7 @@ export function WebhookEditPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
 
-  const channelsQ = useQuery({
-    queryKey: ['channels', 'all'],
-    queryFn: () => call<ChannelListData>(api.GET('/api/channels', { params: { query: { brief: true } } })),
-  });
+  const channelsQ = useBriefChannels();
   const channels: Channel[] = channelsQ.data?.items ?? [];
 
   const webhookQ = useQuery({

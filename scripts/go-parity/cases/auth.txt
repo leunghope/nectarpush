@@ -1,0 +1,93 @@
+# auth group — T3.2 (auth module). Every case must be 0 diff.
+#
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3192 NP_PARITY_GO_PORT=3292 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db auth
+#
+# The database MUST come from scripts/go-parity/seed-db.sh: the root account it
+# seeds is root / 123456 with mustChangePassword=true, and the login cases below
+# (and the #login: directive) depend on exactly that. /tmp/np-baseline.db was
+# hand-edited and does not authenticate with 123456.
+#
+# The script copies the DB once per side, so the register cases below always
+# start from a database without "parityuser".
+#
+# Rate budget: /api/auth/* is the critical bucket, 20 requests per 20 minutes per
+# IP (rate-limit.ts:14-17). This group spends 12 of them; do not grow it past 20
+# without splitting the file — an over-budget case turns into 429 on both sides
+# and hides the real assertion.
+#
+# Assertions that are deliberately NOT masked:
+#   - data.user.created_at  Node renders toISOString, Go renders isoMillis; the
+#     row comes from the shared seed database, so the two strings must be equal
+#     character for character. Masking it would delete the only cross-language
+#     check of the timestamp format in this group.
+#   - set-cookie            the script replaces every cookie VALUE with
+#     <COOKIE> and keeps the header count, so a case proves "a session cookie
+#     was set" but NOT its attributes. Attributes are asserted in Go by
+#     internal/modules/auth/http_test.go (TestLoginSuccessCookieAttributes,
+#     TestCookieSecureVariants, TestMustChangePasswordGate) and tabulated in
+#     docs/qa-evidence/go-migration/t3.2-run.txt.
+#   - no auth response carries a generated id or a server timestamp, so there is
+#     nothing here for #maskJson to hide. The directive is exercised in
+#     maskjson.txt; the first real generated id appears with channels/messages.
+
+# 1. anonymous /api/me — the 401 comes from the handler, not the middleware
+GET /api/me
+
+# 2. login success: 200, {success:true,message:"",data:{user,must_change_password}},
+#    one np_session cookie. The jar "session" is reused by cases 3-6.
+POST /api/auth/login {"username":"root","password":"123456"} #cookies:session
+
+# 3-4. the seeded root is mustChangePassword=true, so every guarded route is
+#      403 PASSWORD_CHANGE_REQUIRED until the password is changed.
+GET /api/me #cookies:session
+GET /api/channels #cookies:session
+
+# 5. logout is one of the two routes the gate lets through (session.guard.ts).
+POST /api/auth/logout #cookies:session
+
+# 6. …and the cookie is gone: the same jar now answers 401.
+GET /api/me #cookies:session
+
+# 7. wrong password → 401 UNAUTHORIZED, identical to case 8.
+POST /api/auth/login {"username":"root","password":"definitely-not-it"}
+
+# 8. unknown user → same 401 UNAUTHORIZED, no account enumeration.
+POST /api/auth/login {"username":"ghost","password":"whatever-it-is"}
+
+# 9. #login: directive — the script performs the login itself and reports
+#    login-status=200 on both sides, then replays the cookie. Still 403 because
+#    of mustChangePassword (this is the auth-smoke assertion, kept here too).
+GET /api/me #login:root:123456
+
+# 10. verification code with EmailVerificationEnabled at its default (false):
+#     the configuration-missing branch, 403 FORBIDDEN "管理员未开启邮箱验证".
+#     The SMTP_NOT_CONFIGURED branch needs the flag on, which needs an Option
+#     row write; that is covered in Go by http_test.go
+#     (TestRegisterRequiresVerification) because the seeded DB has no such row
+#     and options are only writable through the admin API.
+POST /api/auth/verification {"email":"someone@example.com"}
+
+# 11. reset-request for an address nobody owns: 200 with the same body a known
+#     address gets (account-enumeration defence, contract Q-04). The seeded root
+#     has no email, so nothing is sent and no EmailCode row is written.
+POST /api/auth/reset-request {"email":"nobody@example.com"}
+
+# 12-13. register: first 200 "注册成功", then 422 DUPLICATE_NAME "用户名已存在".
+#        Both responses are message-only envelopes, so the created row's id and
+#        timestamps never reach the wire.
+POST /api/auth/register {"username":"parityuser","password":"parity-pass-1","display_name":"Parity"}
+POST /api/auth/register {"username":"parityuser","password":"parity-pass-2"}
+
+# 14. validation branch: the Zod schema reports both missing keys in key order,
+#     with the Chinese prefix and the English zod message. This is the only case
+#     that compares the validation envelope end to end.
+POST /api/auth/login {}
+
+# 15-16. reset-confirm negative branches. Both are decided before any token
+#        lookup, so they need no EmailCode row: the mismatch check runs first
+#        (auth.service.ts confirmPasswordReset), then an unknown token is
+#        rejected with the same message a used or expired one gets.
+POST /api/auth/reset-confirm {"email":"nobody@example.com","token":"0000000000000000","new_password":"whatever-pass-1","new_password_confirm":"whatever-pass-2"}
+POST /api/auth/reset-confirm {"email":"nobody@example.com","token":"0000000000000000","new_password":"whatever-pass-1","new_password_confirm":"whatever-pass-1"}

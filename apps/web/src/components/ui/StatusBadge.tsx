@@ -19,7 +19,3 @@ export function UserStatusBadge({ status, deleted }: { status: UserStatus; delet
   if (deleted) return <Badge tone="badge-danger">已注销</Badge>;
   return <Badge tone={status === 'active' ? 'badge-success' : 'badge-warning'}>{USER_STATUS_LABEL[status]}</Badge>;
 }
-
-export function ChannelEnabledBadge({ enabled }: { enabled: boolean }) {
-  return <Badge tone={enabled ? 'badge-success' : 'badge-neutral'}>{enabled ? '已启用' : '已停用'}</Badge>;
-}

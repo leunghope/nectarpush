@@ -16,7 +16,7 @@ export class ClientAdapter implements ChannelAdapter {
 
   validateConfig(cfg: ChannelConfig) { return validateFields(this.configSchema, cfg); }
 
-  async send(cfg: ChannelConfig, msg: PushMessage, ctx: AdapterCtx): Promise<SendResult> {
+  async send(_cfg: ChannelConfig, msg: PushMessage, ctx: AdapterCtx): Promise<SendResult> {
     const key = clientKey(ctx.userId, ctx.channelName ?? '');
     if (!isClientConnected(key)) {
       return { success: false, message: '客户端未连接' };

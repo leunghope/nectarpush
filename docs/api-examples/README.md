@@ -1,6 +1,15 @@
 # NectarPush API 示例集
 
-配合 [`API.md`](../API.md) 阅读。示例里的域名统一用 `https://push.example.com`，令牌都是假值，替换成自己的即可直接运行。
+先读 [API 指南](../API.md)。以下文件是独立请求片段，使用测试实例、测试账号和已授权的目标。按实际响应替换域名、凭据、通道名、资源 ID 和触发地址。不要将修改后的私密值提交到仓库。
 
-- `push.http` — REST Client（VS Code REST Client / JetBrains HTTP Client）可直接执行的认证、推送、通道、消息、Webhook、管理全流程请求。
-- `push.flows.sh` — 可复制粘贴的 curl 脚本片段（登录拿 Cookie → 建通道 → 测试 → 推送 → 异步轮询 → Webhook 触发）。
+| 文件 | 使用方式 | 注意事项 |
+| --- | --- | --- |
+| [push.http](push.http) | 在 HTTP 客户端中选择单个请求发送 | 登录后保留会话。登出、重置令牌、删除消息和禁用用户会改变状态，按需选择。 |
+| [push.flows.sh](push.flows.sh) | 在隔离目录按段执行 curl 示例，按原样执行需安装 jq | 片段会写入 `cookies.txt`，包含真实发送、广播和长期订阅，不要整份运行。 |
+
+## 选择要验证的流程
+
+1. 先请求健康接口。管理通道需要登录，在同一个 HTTP 客户端中保留会话。
+2. **出站 Webhook** 使用 `POST /api/channels` 和类型 `webhook`，目标为已授权的 HTTPS 接收端。`config.other` 是字符串，示例中包含转义后的 JSON 模板。**入站触发器**使用 `POST /api/webhooks` 创建，再按返回的触发地址调用。两者的地址与权限不同。
+3. 用一个已授权目标[提交一次推送](../API.md#22-提交一次推送)。使用本次响应的 UUID 查询状态，登录后按数字 ID 查看投递明细。使用 `@all` 前核对全部启用目标。
+4. 对照[结果说明](../API.md#23-判断最终结果)和接收端记录，确认是否需要重试。示例使用占位数据，字段与当前契约有差异时以 [OpenAPI](../openapi.yaml) 为准。

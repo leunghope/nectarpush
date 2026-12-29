@@ -1,0 +1,26 @@
+# auth-smoke — 登录态冒烟（必须配 seed 库）
+#
+# 前置：
+#   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
+#   NP_PARITY_NODE_PORT=3153 NP_PARITY_GO_PORT=3253 \
+#     bash scripts/go-http-parity.sh /tmp/np-seed.db auth-smoke
+#
+# ⚠️ 不能用 /tmp/np-baseline.db：那个库的 root 口令不是 123456（被人工改过），
+#    登录一定失败。登录类对拍只能用 seed-db.sh 产出的库。
+#
+# ⚠️ 预期（这是预期行为，不是故障）：
+#    seed 出来的 root 账号带 mustChangePassword=true。服务端会话层
+#    （Node: apps/api/src/common/session.guard.ts，Go: internal/http/session.go）
+#    在登录后对除 PATCH /api/me 与 POST /api/auth/logout 之外的受保护路由
+#    一律返回 403 PASSWORD_CHANGE_REQUIRED（message「请先修改密码」）。
+#    所以带 #login 的 case 两侧都应该是 403，而不是 200——首登被强制改密
+#    拦下正是两条实现都要表现出的行为。
+#
+# 本文件两个 case：
+#   1) 不带会话访问 /api/me → 两侧都应 401 UNAUTHORIZED（不依赖登录，先证明
+#      未登录分支对齐）；
+#   2) 带 #login:root:123456 访问 /api/me → 两侧都应 403 PASSWORD_CHANGE_REQUIRED。
+#
+GET /api/me
+
+GET /api/me #login:root:123456

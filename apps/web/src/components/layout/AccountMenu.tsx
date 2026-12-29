@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, callVoid } from '@/api/client';
-import { queryClient } from '@/api/queryClient';
 import { useAuthStore } from '@/stores/auth';
 import { avatarInitial, USER_ROLE_LABEL } from '@/lib/format';
 import { Icon } from '@/components/ui/Icon';
@@ -37,7 +36,6 @@ export function AccountMenu({ variant = 'topbar' }: { variant?: 'topbar' | 'comp
     } catch {
       /* even if it fails, drop local session */
     } finally {
-      queryClient.clear();
       useAuthStore.getState().markAnonymous();
       setBusy(false);
       setOpen(false);

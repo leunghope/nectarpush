@@ -1,0 +1,40 @@
+# channels-test group — T4.5 (POST /api/channels/{id}/test against real adapters).
+# Every case must be 0 diff.
+#
+#   node /tmp/np-chtest/upstream.cjs &            # fake upstream on 127.0.0.1:3279
+#   node /tmp/np-chtest/build-fixture.cjs /tmp/np-chtest/fixture.db
+#   NP_PARITY_NODE_PORT=3221 NP_PARITY_GO_PORT=3321 \
+#     bash scripts/go-http-parity.sh /tmp/np-chtest/fixture.db channels-test
+#
+# Fixture notes
+# ------------
+# The db is seed-db output plus: root's mustChangePassword set to 0 (a live
+# instance where the owner already rotated the password) and seven channels
+# owned by root whose upstream is the local fake server, so no request ever
+# leaves the machine:
+#
+#   1 ct-webhook        webhook  -> POST <url>/hook      200 "ok-from-fixture"
+#   2 ct-webhook-fail   webhook  -> POST <url>/hook-fail 500 "fixture says nope"
+#   3 ct-bark           bark     -> POST <base>/push     200 {"code":200,...}
+#   4 ct-onebot         one_bot  -> POST <base>/send_msg 200 {"retcode":0,...}
+#   5 ct-disabled       webhook  enabled=0  -> 403 CHANNEL_DISABLED
+#   6 ct-nourl          webhook  config has no url -> adapter config error
+#   7 ct-group          group    children="1" -> fan-out, aggregated message
+#
+# latency_ms is masked everywhere: it is a real wall-clock measurement, so the
+# two implementations cannot agree on it even when every other byte matches.
+# Messages/raw are NOT masked — those are the compatibility surface.
+#
+# 999 does not exist -> 404 NOT_FOUND「渠道不存在」.
+
+POST /api/channels/1/test #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/1/test {"to":"override@example.com"} #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/2/test #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/3/test #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/4/test #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/5/test #login:root:123456
+POST /api/channels/6/test #login:root:123456
+POST /api/channels/7/test #login:root:123456 #maskJson:.data.latency_ms
+POST /api/channels/999/test #login:root:123456
+POST /api/channels/1/test
+GET /api/channels/1/test #login:root:123456
