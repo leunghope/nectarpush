@@ -755,3 +755,41 @@ jobs:
             bash deploy/test_go_entrypoint.sh nectarpush-go:ci
       - name: Volume and restart persistence checks
         run: bash deploy/test_go_volume.sh nectarpush-go:ci
+      - name: Compose port compatibility, health and restart persistence
+        run: |
+          set -euo pipefail
+          umask 077
+          export COMPOSE_PROJECT_NAME="np-port-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          export NP_DATA_DIR
+          NP_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/np-port.XXXXXXXX")
+          sudo chown 10001:10001 "$NP_DATA_DIR"
+          export SESSION_SECRET ENCRYPTION_KEY NP_DRILL_PASSWORD
+          SESSION_SECRET=$(openssl rand -hex 32)
+          ENCRYPTION_KEY=$(openssl rand -hex 32)
+          NP_DRILL_PASSWORD=$(openssl rand -hex 9)
+          export NP_EXPECTED_VERSION=0.4.0 NP_EXPECTED_COMMIT="$GITHUB_SHA"
+          export NECTARPUSH_VERSION="ci-$GITHUB_SHA"
+          docker tag nectarpush-go:ci "ghcr.io/leunghope/nectarpush:$NECTARPUSH_VERSION"
+          compose() { bash deploy/compose.sh "$@"; }
+          check_service() {
+            local expected="$1" phase="$2" cid
+            test "$(compose port nectarpush 3000)" = "127.0.0.1:$expected"
+            curl -fsS --retry 15 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$expected/api/health" -o /dev/null
+            cid=$(compose ps -q nectarpush)
+            test -n "$cid"
+            python3 -B deploy/check_go_messages.py "$cid" "$phase" "$RUNNER_TEMP/first-port-message"
+            echo "PASS loopback:$expected -> 3000, healthy ($phase)"
+          }
+          export PORT=39171
+          unset NP_PORT
+          trap 'compose down' EXIT
+          compose up -d --no-build --pull never --wait --wait-timeout 90
+          check_service 39171 seed
+          compose restart
+          check_service 39171 restart
+          compose down
+          export NP_PORT=39172
+          compose up -d --no-build --pull never --wait --wait-timeout 90
+          check_service 39172 restart
+          compose down
+          trap - EXIT
