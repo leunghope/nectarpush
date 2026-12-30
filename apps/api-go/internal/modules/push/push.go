@@ -102,7 +102,7 @@ type Config struct {
 
 // Service implements the push endpoints.
 type Service struct {
-	queries  *db.Queries
+	queries  db.Querier
 	delivery *DeliveryService
 	decrypt  Decrypter
 	consume  func(userID int64) (int, bool)
@@ -111,7 +111,7 @@ type Service struct {
 // New builds the push service with the default adapter registry (all 16 channel
 // types) and the process-wide realtime hub, unless Config overrides them.
 func New(database *sql.DB, cfg Config) *Service {
-	queries := db.New(database)
+	queries := db.ForDB(database)
 	registry := cfg.Registry
 	if registry == nil {
 		registry = DefaultRegistry(queries)

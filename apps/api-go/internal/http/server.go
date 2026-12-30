@@ -101,11 +101,15 @@ func writeJSON(w stdhttp.ResponseWriter, status int, v any) error {
 // healthResponse implements api.HealthResponseObject so the strict wrapper can
 // emit the Node runtime envelope instead of the narrower contract schema.
 type healthResponse struct {
-	data api.HealthData
+	data   api.HealthData
+	engine string
 }
 
 // VisitHealthResponse renders the health envelope.
 func (r healthResponse) VisitHealthResponse(w stdhttp.ResponseWriter) error {
+	if r.engine != "" {
+		w.Header().Set("X-NectarPush-Database-Engine", r.engine)
+	}
 	return writeJSON(w, stdhttp.StatusOK, successEnvelope{Success: true, Message: "", Data: r.data})
 }
 

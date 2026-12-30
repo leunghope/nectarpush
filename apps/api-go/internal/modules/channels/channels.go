@@ -99,7 +99,7 @@ type Config struct {
 // layer constructs one per request from its connection pool.
 type Service struct {
 	db            *sql.DB
-	q             *db.Queries
+	q             db.Querier
 	registry      corechannels.Registry
 	decrypt       Decrypter
 	encrypt       Encrypter
@@ -128,7 +128,7 @@ func New(database *sql.DB, cfg Config) *Service {
 	}
 	return &Service{
 		db:            database,
-		q:             db.New(database),
+		q:             db.ForDB(database),
 		registry:      registry,
 		decrypt:       decrypt,
 		encrypt:       encrypt,

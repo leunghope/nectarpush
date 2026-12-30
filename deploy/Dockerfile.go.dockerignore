@@ -10,6 +10,7 @@
 !apps/web/*.config.*
 !apps/web/tsconfig.json
 !apps/web/public/**
+!apps/web/scripts/**
 !apps/web/src/**
 !apps/api-go/go.mod
 !apps/api-go/go.sum

@@ -180,7 +180,7 @@ func (s *Server) TriggerWebhook(ctx context.Context, request api.TriggerWebhookR
 // re-implemented; the registry is the same default map the push handlers use.
 func (s *Server) webhooksService() *webhookmod.Service {
 	return webhookmod.New(s.deps.DB, webhookmod.Config{
-		Delivery:      push.NewDelivery(s.deps.DB, push.DefaultRegistry(db.New(s.deps.DB)), Decrypt),
+		Delivery:      push.NewDelivery(s.deps.DB, push.DefaultRegistry(db.ForDB(s.deps.DB)), Decrypt),
 		PublicBaseURL: s.cfg.PublicBaseURL,
 		Port:          os.Getenv("PORT"),
 	})

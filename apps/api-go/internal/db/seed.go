@@ -32,9 +32,12 @@ const (
 	SeedRootUsername = "root"
 	SeedRootPassword = "123456"
 
-	// seedRootLogMessage is byte-identical to Node's
-	// SeedService.logger.log() argument; parity evidence greps for it.
-	seedRootLogMessage = "首次启动：已创建 root 账号（默认密码 123456，首登强制改密）"
+	// seedRootLogMessage records the bootstrap without ever printing the
+	// default password: logs are collected by operators, CI and support
+	// bundles, so the initial credential must not appear in plaintext. The
+	// password itself remains the documented first-boot credential and the
+	// mustChangePassword flag still forces a change on first login.
+	seedRootLogMessage = "首次启动：已创建 root 账号（默认初始密码不写入日志，首登强制改密）"
 )
 
 // SeedRoot creates the bootstrap root account when the database has none.
@@ -63,7 +66,7 @@ func SeedRoot(ctx context.Context, database *sql.DB, hashPassword PasswordHasher
 		return errors.New("db: SeedRoot requires a password hasher")
 	}
 
-	queries := New(database)
+	queries := ForDB(database)
 
 	// Node: prisma.user.findFirst({ where: { role: 'root' } }). Any row at all
 	// (sql.ErrNoRows means "none") short-circuits the bootstrap.

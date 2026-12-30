@@ -51,6 +51,18 @@ func (q *Queries) CountMessages(ctx context.Context, arg CountMessagesParams) (i
 	return count, err
 }
 
+const countUnfinishedMessages = `-- name: CountUnfinishedMessages :one
+SELECT COUNT(*) FROM "Message" WHERE "status" IN ('pending', 'async_pending')
+  OR "id" IN (SELECT "messageId" FROM "MessageDelivery" WHERE "status" = 'pending')
+`
+
+func (q *Queries) CountUnfinishedMessages(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnfinishedMessages)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createMessage = `-- name: CreateMessage :one
 INSERT INTO "Message" (
   "ownerId", "uuid", "title", "description", "content", "url",

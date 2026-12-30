@@ -129,7 +129,7 @@ type Broadcaster interface {
 // Construct it once per process (NewDelivery) and keep it: it owns the async
 // WaitGroup, so tests can wait for background deliveries instead of sleeping.
 type DeliveryService struct {
-	queries  *db.Queries
+	queries  db.Querier
 	registry channels.Registry
 	hub      Broadcaster
 	decrypt  Decrypter
@@ -151,7 +151,7 @@ type DeliveryService struct {
 func NewDelivery(database *sql.DB, registry channels.Registry, decrypt Decrypter) *DeliveryService {
 	return &DeliveryService{
 		async:    &sync.WaitGroup{},
-		queries:  db.New(database),
+		queries:  db.ForDB(database),
 		registry: registry,
 		hub:      realtime.Default(),
 		decrypt:  decrypt,
@@ -177,7 +177,7 @@ func (s *DeliveryService) WithBroadcaster(broadcaster Broadcaster) *DeliveryServ
 
 // Queries exposes the generated query set for sibling modules that build their
 // own transactions around a delivery (currently unused; kept minimal on purpose).
-func (s *DeliveryService) Queries() *db.Queries { return s.queries }
+func (s *DeliveryService) Queries() db.Querier { return s.queries }
 
 // WaitAsync blocks until every background delivery started so far has finished.
 // Node never waits; this exists so tests can assert on the converged state.

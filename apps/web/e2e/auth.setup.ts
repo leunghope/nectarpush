@@ -1,5 +1,6 @@
 import { expect, test as setup } from '@playwright/test';
 import { ROOT_PASS, ROOT_STATE } from './helpers';
+import { prepareRootStateDir, secureRootStateFile } from './root-state.mjs';
 
 /**
  * One-time project setup: turn the seeded root/123456 account into the test
@@ -24,5 +25,7 @@ setup('seed root password and persist session', async ({ request }) => {
     expect(res.ok(), await res.text()).toBeTruthy();
   }
 
+  prepareRootStateDir();
   await request.storageState({ path: ROOT_STATE });
+  secureRootStateFile();
 });

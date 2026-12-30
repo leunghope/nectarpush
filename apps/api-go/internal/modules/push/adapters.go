@@ -56,7 +56,7 @@ func (NoneAdapter) Send(_ context.Context, _ map[string]string, _ channels.Messa
 // is invisible to it; a type missing from this map would regress to the
 // `不支持的通道类型：<type>` failure. internal/channels/default_registry_test.go
 // pins this set against the descriptors in both directions.
-func DefaultRegistry(queries *db.Queries) channels.MapRegistry {
+func DefaultRegistry(queries db.Querier) channels.MapRegistry {
 	return channels.MapRegistry{
 		channels.TypeEmail:        NewEmailAdapter(queries),
 		channels.TypeTelegram:     telegram.New(),

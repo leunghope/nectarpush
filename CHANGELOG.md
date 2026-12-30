@@ -2,6 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-30
+
+### 新增
+
+- 新增 MySQL 和 PostgreSQL 支持。SQLite 仍是默认选项，现有实例可以继续使用原库。远端连接默认校验证书和主机名，可分别配置迁移账号和运行账号。
+- 使用 `np backup`、`np restore` 和 `np migrate-data` 执行逻辑备份、恢复和跨数据库迁移。用法及限制见[数据库指南](docs/DATABASE.md)。
+
+### 升级注意事项
+
+- **Compose 不再自动挂载 `deploy/data/`。** 升级前停写并备份，将 `NP_DATA_DIR` 设为原数据目录的绝对路径，确认容器用户 `10001:10001` 有读写权限。保留原有密钥，在独立副本上验证后再切换。详见[升级与数据恢复](docs/DEPLOYMENT.md#升级与数据恢复)。
+- Compose 宿主机端口优先使用非空的 `NP_PORT`，兼容旧版 `PORT`，默认值为 `3000`。端口仅绑定 `127.0.0.1`，原先直接访问宿主机 IP 的客户端需改用反向代理。容器内仍监听 `3000`。
+- 移除旧 Node 后端、Prisma 依赖和 Node 回滚编排。Go 保留 SQLite 历史迁移记录。Web 构建仍需 Node.js 和 pnpm。
+
 ## [0.3.0] - 2026-12-29
 
 ### 变更
@@ -12,7 +25,7 @@
 
 ### 升级注意事项
 
-- **升级前先停写并备份**。确认原 SQLite 挂载位置和密钥可用，禁止两个后端同时写入。旧版 `0.1.0` 回退需恢复升级前快照，快照之后的增量需单独核对。详见[升级与回滚](docs/DEPLOYMENT.md#升级与回滚)。
+- **升级前先停写并备份**。确认原 SQLite 挂载位置和密钥可用，禁止两个后端同时写入。旧版 `0.1.0` 回退需恢复升级前快照，快照之后的增量需单独核对。详见[升级与数据恢复](docs/DEPLOYMENT.md#升级与数据恢复)。
 - 2 小时和 24 小时稳定性测试延期。Telegram 实际送达需在机器人有发言权限的目标会话复验。
 
 ## [0.2.1] - 2026-11-24
@@ -55,7 +68,7 @@
 
 ### 新增
 
-- **通道编辑页带逐协议中文配置指引**：`GET /api/channels/types` 的每个类型新增 `guide` 字段（摘要 / 步骤 / 文档链接 / 注意事项，来源 `apps/api/src/channels/guides.ts`），前端在「协议类型」下方直接渲染；新增通道类型只需补一条指引，前端无需按类型写分支。
+- **通道编辑页带逐协议中文配置指引**：`GET /api/channels/types` 的每个类型新增 `guide` 字段（摘要 / 步骤 / 文档链接 / 注意事项，当前来源 `apps/api-go/internal/channels/registry.go`），前端在「协议类型」下方直接渲染；新增通道类型只需补一条指引，前端无需按类型写分支。
 - **站点品牌可配置**：系统设置新增站点英文名（`SiteEnglishName`）与站点图标（`SiteIcon`），并新增公开接口 `GET /api/public/branding`；浏览器标题、favicon、侧栏与登录页统一使用配置值，不再写死。
 - **系统设置里的「版本更新」**：新增 `GET /api/update/check`（仅 root），读取 GitHub Release 并与当前版本比较，结果缓存 10 分钟（`?force=1` 跳过缓存）；上游可用 `UPDATE_CHECK_URL` 覆盖，需要更高配额时可设 `GITHUB_TOKEN`。
 - **管理员可查看与解绑用户的第三方登录**：新增 `GET /api/users/{id}/oauth` 与 `DELETE /api/users/{id}/oauth/{provider}`；用户编辑页会列出该用户已绑定的提供方（含 OAuth ID），并可就地解绑，便于清理失效账号。

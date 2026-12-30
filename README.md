@@ -12,13 +12,13 @@ Self-hosted notifications with a web console, a push API and webhook triggers.
 
 ## 从这里开始
 
-从 **v0.3.0** 起，正式镜像使用 Go 后端，单个进程提供工作台和 API。已有 Node 实例升级前请先[备份数据](docs/DEPLOYMENT.md#备份与恢复)，保留原密钥和镜像版本。`latest` 已切换到 Go，需要继续使用 Node 时请固定 `0.2.1`。
+从 **v0.3.0** 起，正式镜像使用 Go 后端，单个进程提供工作台和 API。从 v0.3.0 起 Go 是唯一受支持的正式后端；Node 后端与回滚编排已按 2026-12-29 决定退役，不再提供部署或回滚选项。已有 SQLite 数据可先[备份数据](docs/DEPLOYMENT.md#备份与恢复)，再按独立副本验证升级。
 
 | 想完成的任务 | 入口 |
 | --- | --- |
 | 安装 Go 发布版 | [单容器运行](docs/DEPLOYMENT.md#单容器运行发布版) · [默认 Compose](docs/DEPLOYMENT.md#compose-部署) |
-| 配置域名、升级或恢复服务 | [反向代理](docs/DEPLOYMENT.md#反向代理与登录回调) · [升级与回滚](docs/DEPLOYMENT.md#升级与回滚) |
-| 从源码构建或回退 | [本地运行 Go](CONTRIBUTING.md#本地运行-go) · [构建镜像](docs/DEPLOYMENT.md#go-版) · [Node 回滚](docs/DEPLOYMENT.md#升级与回滚) |
+| 配置域名、升级或恢复服务 | [反向代理](docs/DEPLOYMENT.md#反向代理与登录回调) · [升级与恢复](docs/DEPLOYMENT.md#升级与数据恢复) |
+| 从源码构建 | [本地运行 Go](CONTRIBUTING.md#本地运行-go) · [构建镜像](docs/DEPLOYMENT.md#go-版) |
 | 从脚本推送并核对每个目标的结果 | [提交推送](docs/API.md#22-提交一次推送) · [判断结果](docs/API.md#23-判断最终结果) · [示例](docs/api-examples/) |
 | 查看字段、类型和返回结构 | [OpenAPI 契约](docs/openapi.yaml) |
 | 搭建开发环境、添加通道、提交修改 | [贡献指南](CONTRIBUTING.md) |
@@ -41,7 +41,7 @@ Self-hosted notifications with a web console, a push API and webhook triggers.
 
 ## 运行边界
 
-前端和 API 共用端口。当前使用 SQLite，一份库同时只运行一个后端。异步投递在进程内执行，重启后请先核对未完成的消息与接收端记录，再决定是否重发。公网访问请配置 HTTPS 和允许来源，并检查[公开正文与凭据](docs/API.md#11-凭据和公开数据)。
+前端和 API 共用端口。默认数据库为 SQLite，另可选 MySQL 和 PostgreSQL；生产数据库迁移需单独授权，现有生产实例本轮未修改。只支持 Go 单后端，不再提供 Node 回滚部署。远端数据库生产连接默认验证服务器证书和主机名，最小权限运行账号与迁移账号分离。异步投递在进程内执行，重启后请先核对未完成的消息与接收端记录，再决定是否重发。数据库选择、TLS 与恢复见[数据库支持](docs/DATABASE.md)，完整构建与验证命令见[贡献指南](CONTRIBUTING.md#构建和验证)。公网访问请配置 HTTPS 和允许来源，并检查[公开正文与凭据](docs/API.md#11-凭据和公开数据)。
 
 ## 致谢
 

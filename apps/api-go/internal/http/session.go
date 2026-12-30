@@ -483,7 +483,7 @@ func (s *Server) resolveActor(r *stdhttp.Request) (Actor, error) {
 		return Actor{}, nil
 	}
 
-	user, err := db.New(s.deps.DB).GetUserForSession(r.Context(), userID)
+	user, err := db.ForDB(s.deps.DB).GetUserForSession(r.Context(), userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Actor{}, nil
@@ -536,7 +536,7 @@ func bearerToken(r *stdhttp.Request) string {
 // The Node code decrypts every row too (the user table is small); the
 // comparison is constant-time here as a free hardening over `===`.
 func (s *Server) findUserByGlobalToken(ctx context.Context, token string) (int64, error) {
-	rows, err := db.New(s.deps.DB).ListUsersWithAccessToken(ctx)
+	rows, err := db.ForDB(s.deps.DB).ListUsersWithAccessToken(ctx)
 	if err != nil {
 		slog.Error("list users with access token")
 		return 0, NewAPIError(CodeInternalError, "")

@@ -114,7 +114,7 @@ func (s *Server) handleWSClient(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	if s.deps.DB != nil {
 		// Decrypt is internal/http's crypto helper; it is passed in as a func so
 		// internal/realtime does not import this package (import cycle).
-		authenticator = realtime.NewDBAuthenticator(db.New(s.deps.DB), Decrypt)
+		authenticator = realtime.NewDBAuthenticator(db.ForDB(s.deps.DB), Decrypt)
 	}
 	hub.ServeWS(w, r, realtime.WSOptions{
 		Authenticator: authenticator,

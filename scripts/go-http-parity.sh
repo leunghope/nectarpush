@@ -1,34 +1,27 @@
 #!/usr/bin/env bash
 #
-# Node ↔ Go HTTP parity harness (stages 2/3/4).
+# Go-only HTTP fixed-baseline replay harness.
 #
-#   bash scripts/go-http-parity.sh <db-file> <group>
+#   bash scripts/go-http-parity.sh <db-file> <group> [replay] [go-binary]
 #
-# Starts the Node API (apps/api/dist/main.js) and the Go API (built from
-# apps/api-go/cmd/np) against two INDEPENDENT copies of <db-file>, then replays
-# scripts/go-parity/cases/<group>.txt against both and diffs the responses.
-# go-parity-all.sh can also supply a mode and a fresh shared Go binary.
-# Replay uses only the Go API and the checked-in Node digests.
+# Starts only the Go API (apps/api-go/cmd/np) against a temporary copy of
+# <db-file>, then replays scripts/go-parity/cases/<group>.txt and compares each
+# normalized response digest with the pinned independent baseline
+# scripts/go-parity/node.sha256. Expected values are never regenerated from Go.
 #
-# Ports: Node 127.0.0.1:3100, Go 127.0.0.1:3200.
-# Override with NP_PARITY_NODE_PORT / NP_PARITY_GO_PORT (the script refuses to
-# start if the port is already taken; it never kills unknown processes and
-# never touches the nectarpush container on :3300).
+# Port: 127.0.0.1:3200 (NP_PARITY_GO_PORT). The script refuses an occupied port.
 #
 # Case format (one case per line):
 #   METHOD PATH [JSON body] [#directive ...]
 # Lines starting with # are comments. Directives sit at the END of the line,
 # after the body, in any order and any number of times:
 #
-#   #cookies:<jar>        Send and receive cookies through jar <jar>. Node and
-#                         Go each get their OWN jar file ($TMP/jars/<jar>.node
-#                         and <jar>.go), so a session minted by one side is
-#                         never replayed against the other. Jars live under
-#                         /tmp and are removed on exit; NP_PARITY_KEEP=1 keeps
-#                         the temp dir (and prints its path).
-#   #login:<user>:<pass>  Before the case runs, POST /api/auth/login to THAT
-#                         side's own backend and store the resulting Set-Cookie
-#                         in that side's jar, then send the case. Implies
+#   #cookies:<jar>        Send and receive cookies through jar <jar> in the
+#                         temporary Go replay workspace. Jars are removed on
+#                         exit; NP_PARITY_KEEP=1 keeps the temp dir.
+#   #login:<user>:<pass>  Before the case runs, POST /api/auth/login to the Go
+#                         backend and store the resulting Set-Cookie in that
+#                         jar, then send the case. Implies
 #                         #cookies:login when no #cookies is given; the two can
 #                         be combined (#login:root:123456 #cookies:admin logs
 #                         in as root into jar "admin"). The login status of
@@ -97,9 +90,12 @@ usage() {
 }
 
 [ $# -eq 2 ] || [ $# -eq 4 ] || usage
-MODE="${3:-dual}"
+MODE="${3:-replay}"
 BINARY="${4:-}"
-case "$MODE" in dual|record|replay) ;; *) usage ;; esac
+case "$MODE" in
+	replay) ;;
+	*) echo "[parity] ERROR: only fixed-baseline replay is supported (the Node backend is retired)" >&2; exit 2 ;;
+esac
 DB_ARG="$1"
 GROUP="$2"
 
@@ -115,9 +111,7 @@ if [ ! -f "$CASES" ]; then
 	exit 2
 fi
 
-NODE_PORT="${NP_PARITY_NODE_PORT:-3100}"
 GO_PORT="${NP_PARITY_GO_PORT:-3200}"
-NODE_BASE="http://127.0.0.1:$NODE_PORT"
 GO_BASE="http://127.0.0.1:$GO_PORT"
 
 # One fixed pair for both sides: later session/credential tasks need the two
@@ -174,9 +168,7 @@ command -v jq >/dev/null 2>&1 || {
 }
 
 # Refuse to clobber anything we did not start ourselves.
-ports=("$GO_PORT")
-if [ "$MODE" != replay ]; then ports+=("$NODE_PORT"); fi
-for port in "${ports[@]}"; do
+for port in "$GO_PORT"; do
 	if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
 		echo "[parity] ERROR: port $port is already in use; refusing to touch it" >&2
 		exit 2
@@ -184,7 +176,6 @@ for port in "${ports[@]}"; do
 done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/np-parity.XXXXXX")"
-NODE_PID=""
 GO_PID=""
 
 stop_pid() {
@@ -201,7 +192,6 @@ stop_pid() {
 
 cleanup() {
 	stop_pid "$GO_PID"
-	stop_pid "$NODE_PID"
 	if [ "${NP_PARITY_KEEP:-0}" = "1" ]; then
 		echo "[parity] NP_PARITY_KEEP=1 — keeping temp dir: $TMP" >&2
 	else
@@ -215,7 +205,6 @@ mkdir -p "$TMP/jars"
 # Independent DB copies (plus WAL/SHM sidecars when the baseline uses WAL).
 for suffix in "" "-wal" "-shm"; do
 	if [ -f "$DB$suffix" ]; then
-		if [ "$MODE" != replay ]; then cp "$DB$suffix" "$TMP/node.db$suffix" || exit 2; fi
 		cp "$DB$suffix" "$TMP/go.db$suffix" || exit 2
 	fi
 done
@@ -229,28 +218,6 @@ if [ -z "$BINARY" ]; then
 		exit 2
 	}
 fi
-if [ "$MODE" != replay ]; then
-	if [ ! -f "$ROOT/apps/api/dist/main.js" ]; then
-		echo "[parity] Node dist missing; building with: pnpm --filter api build"
-		(cd "$ROOT" && pnpm --filter api build) || {
-			echo "[parity] ERROR: pnpm --filter api build failed" >&2
-			exit 2
-		}
-	fi
-
-	echo "[parity] starting Node API"
-	(
-		cd "$ROOT" || exit 1
-		exec env NODE_ENV=production PORT="$NODE_PORT" \
-			DATABASE_URL="file:$TMP/node.db" \
-			SESSION_SECRET="$SESSION_SECRET_VALUE" \
-			ENCRYPTION_KEY="$ENCRYPTION_KEY_VALUE" \
-			TZ=Asia/Shanghai \
-			node apps/api/dist/main.js
-	) >"$TMP/node.log" 2>&1 &
-	NODE_PID=$!
-fi
-
 echo "[parity] starting Go API"
 (
 	cd "$ROOT/apps/api-go" || exit 1
@@ -281,18 +248,14 @@ wait_health() {
 	return 1
 }
 
-if [ "$MODE" != replay ]; then
-	wait_health "Node" "$NODE_BASE" "$NODE_PID" "$TMP/node.log" || exit 2
-fi
 wait_health "Go" "$GO_BASE" "$GO_PID" "$TMP/go.log" || exit 2
 echo "[parity] ready"
 
 # ---------------------------------------------------------------------------
 # Cookie jars
 # ---------------------------------------------------------------------------
-# <jar> is a logical name; each side gets a physically separate jar file so a
-# session minted by one backend can never be replayed against the other.
-jar_path() { # $1 = side (node|go), $2 = jar name
+# <jar> is a logical name within the temporary replay workspace.
+jar_path() { # $1 = side (go), $2 = jar name
 	printf '%s/jars/%s.%s' "$TMP" "$2" "$1"
 }
 
@@ -472,84 +435,21 @@ run_case() {
 	fi
 }
 
-EVIDENCE=""
-ensure_evidence() {
-	if [ -z "$EVIDENCE" ]; then
-		local dir="$ROOT/docs/qa-evidence/go-migration"
-		mkdir -p "$dir"
-		EVIDENCE="$dir/parity-$GROUP-$(date +%Y%m%d-%H%M%S).txt"
-		{
-			echo "# NectarPush Node↔Go parity evidence"
-			echo "# group: $GROUP"
-			echo "# db: $DB"
-			echo "# node: $NODE_BASE (copy $TMP/node.db)"
-			echo "# go:   $GO_BASE (copy $TMP/go.db)"
-			echo "# started: $(date '+%Y-%m-%d %H:%M:%S')"
-			echo "# normalization: set-cookie=<COOKIE>; content-type charset stripped;"
-			echo "#   timestamp-like integer keys >1e11=<TS>; per-case #mask keys=<MASK>;"
-			echo "#   per-case #maskJson paths=<MASKED>; JSON canonicalized with jq -S."
-			echo
-		} >"$EVIDENCE"
-	fi
-}
-
-append_failure() {
-	local case_line="$1" diff_file="$2" extra="$3"
-	local node_status go_status node_headers node_body go_headers go_body
-	node_status="$(cat "$TMP/node.status")"
-	go_status="$(cat "$TMP/go.status")"
-	node_headers="$TMP/node.headers"
-	node_body="$TMP/node.body"
-	go_headers="$TMP/go.headers"
-	go_body="$TMP/go.body"
-	ensure_evidence
-	{
-		echo "===== FAIL: $case_line ====="
-		[ -n "$extra" ] && echo "$extra"
-		echo "--- normalized diff ---"
-		cat "$diff_file"
-		echo "--- Node raw (status $node_status, headers + body) ---"
-		cat "$node_headers"
-		echo
-		cat "$node_body"
-		echo
-		echo "--- Go raw (status $go_status, headers + body) ---"
-		cat "$go_headers"
-		echo
-		cat "$go_body"
-		echo
-		if [ -s "$TMP/node-login.body" ] || [ -s "$TMP/go-login.body" ]; then
-			echo "--- login precondition ($CASE_LOGIN) ---"
-			echo "node login-status=$CASE_LOGIN_NODE"
-			cat "$TMP/node-login.body" 2>/dev/null
-			echo
-			echo "go login-status=$CASE_LOGIN_GO"
-			cat "$TMP/go-login.body" 2>/dev/null
-			echo
-		fi
-	} >>"$EVIDENCE"
-}
-
 # ---------------------------------------------------------------------------
 # Replay cases
 # ---------------------------------------------------------------------------
 # Bind each normalized result to the unmodified request and its position.
-# Only digests leave the temporary workspace. Never record a Go response.
-if [ "$MODE" != dual ]; then
-	[[ "$GROUP" =~ ^[a-z0-9-]+$ ]] || usage
-	if command -v sha256sum >/dev/null 2>&1; then
-		hash=(sha256sum)
-	else
-		hash=(shasum -a 256)
-	fi
-	if [ "$MODE" = replay ]; then
-		awk -v g="$GROUP" '$1 == g' "$ROOT/scripts/go-parity/node.sha256" >"$TMP/expected" || exit 2
-		exec 3<"$TMP/expected" || exit 2
-	else
-		result="$(dirname "$BINARY")/results/$GROUP.sha256"
-		(set -C; : >"$result") || exit 2
-	fi
+# The pinned digest baseline came from independent fixed samples; replay never
+# regenerates expected values from the implementation under test.
+[[ "$GROUP" =~ ^[a-z0-9-]+$ ]] || usage
+if command -v sha256sum >/dev/null 2>&1; then
+	hash=(sha256sum)
+else
+	hash=(shasum -a 256)
 fi
+awk -v g="$GROUP" '$1 == g' "$ROOT/scripts/go-parity/node.sha256" >"$TMP/expected" || exit 2
+[ -s "$TMP/expected" ] || { echo "[parity] ERROR: no pinned baseline entries for $GROUP" >&2; exit 2; }
+exec 3<"$TMP/expected" || exit 2
 
 digest_case() {
 	local digest
@@ -687,21 +587,12 @@ while IFS= read -r rawline || [ -n "$rawline" ]; do
 		exit 2
 	fi
 
-	CASE_LOGIN_NODE=""
 	CASE_LOGIN_GO=""
 	if [ -n "$CASE_LOGIN" ]; then
-		if [ "$MODE" != replay ]; then
-			CASE_LOGIN_NODE="$(do_login node "$NODE_BASE" "$(jar_path node "$CASE_JAR")" "$CASE_LOGIN")"
-		fi
 		CASE_LOGIN_GO="$(do_login go "$GO_BASE" "$(jar_path go "$CASE_JAR")" "$CASE_LOGIN")"
 	fi
 
 	total=$((total + 1))
-	if [ "$MODE" != replay ]; then
-		CASE_JAR_FILE=""
-		if [ -n "$CASE_JAR" ]; then CASE_JAR_FILE="$(jar_path node "$CASE_JAR")"; fi
-		run_case node "$NODE_BASE" "$TMP/node.status" "$TMP/node.headers" "$TMP/node.body" "$CASE_JAR_FILE"
-	fi
 	if [ -n "$CASE_JAR" ]; then
 		run_case go "$GO_BASE" "$TMP/go.status" "$TMP/go.headers" "$TMP/go.body" "$(jar_path go "$CASE_JAR")"
 	else
@@ -711,51 +602,20 @@ while IFS= read -r rawline || [ -n "$rawline" ]; do
 	GO_STATUS="$(cat "$TMP/go.status")"
 	[[ "$GO_STATUS" =~ ^[1-5][0-9][0-9]$ ]] || exit 2
 	build_normalized "$TMP/go.headers" "$TMP/go.body" "$CASE_MASKS" "$CASE_MASKJSON" "$GO_STATUS" "$CASE_LOGIN_GO" "$TMP/go.norm" || exit 2
-	if [ "$MODE" = replay ]; then
-		actual="$(digest_case "$TMP/go.norm")" || exit 2
-		if IFS= read -r expected <&3 && [ "$expected" = "$actual" ] &&
-			{ [ -z "$CASE_LOGIN" ] || [ "$CASE_LOGIN_GO" = 200 ]; }; then
-			passed=$((passed + 1))
-		else
-			echo "[parity] FAIL baseline mismatch: $GROUP case $total" >&2
-			failed=$((failed + 1))
-		fi
-		continue
-	fi
-	NODE_STATUS="$(cat "$TMP/node.status")"
-	build_normalized "$TMP/node.headers" "$TMP/node.body" "$CASE_MASKS" "$CASE_MASKJSON" "$NODE_STATUS" "$CASE_LOGIN_NODE" "$TMP/node.norm" || exit 2
-
-	PRECONDITION_EXTRA=""
-	if [ -n "$CASE_LOGIN" ]; then
-		if [ "$CASE_LOGIN_NODE" != "200" ] || [ "$CASE_LOGIN_GO" != "200" ]; then
-			PRECONDITION_EXTRA="login precondition failed: node=$CASE_LOGIN_NODE go=$CASE_LOGIN_GO"
-		fi
-	fi
-
-	if diff -u "$TMP/node.norm" "$TMP/go.norm" >"$TMP/case.diff"; then
-		if [ -n "$PRECONDITION_EXTRA" ]; then
-			failed=$((failed + 1))
-			printf '[parity] FAIL  %s %s  (login precondition)\n' "$CASE_METHOD" "$CASE_PATH"
-			echo "[parity]       $PRECONDITION_EXTRA"
-			append_failure "${CASE_METHOD} ${CASE_PATH}" "$TMP/case.diff" "$PRECONDITION_EXTRA"
-		else
-			if [ "$MODE" = record ]; then digest_case "$TMP/node.norm" >>"$result" || exit 2; fi
-			passed=$((passed + 1))
-			printf '[parity] PASS  %s %s\n' "$CASE_METHOD" "$CASE_PATH"
-		fi
+	actual="$(digest_case "$TMP/go.norm")" || exit 2
+	if IFS= read -r expected <&3 && [ "$expected" = "$actual" ] &&
+		{ [ -z "$CASE_LOGIN" ] || [ "$CASE_LOGIN_GO" = 200 ]; }; then
+		passed=$((passed + 1))
 	else
+		echo "[parity] FAIL baseline mismatch: $GROUP case $total" >&2
 		failed=$((failed + 1))
-		printf '[parity] FAIL  %s %s  (node %s / go %s)\n' "$CASE_METHOD" "$CASE_PATH" "$NODE_STATUS" "$GO_STATUS"
-		[ -n "$PRECONDITION_EXTRA" ] && echo "[parity]       $PRECONDITION_EXTRA"
-		cat "$TMP/case.diff"
-		append_failure "${CASE_METHOD} ${CASE_PATH}" "$TMP/case.diff" "$PRECONDITION_EXTRA"
 	fi
 done <"$CASES"
-if [ "$MODE" = replay ] && IFS= read -r extra <&3; then
-	echo "[parity] ERROR: unused Node baseline entries for $GROUP" >&2
+if IFS= read -r extra <&3; then
+	echo "[parity] ERROR: unused fixed baseline entries for $GROUP" >&2
 	exit 2
 fi
-if [ "$MODE" != dual ] && [ "$total" -eq 0 ]; then exit 2; fi
+if [ "$total" -eq 0 ]; then exit 2; fi
 
 echo "[parity] $total case(s), $passed pass, $failed diff(s)"
 if [ "$total" -eq 0 ]; then
@@ -763,7 +623,7 @@ if [ "$total" -eq 0 ]; then
 	exit 0
 fi
 if [ "$failed" -ne 0 ]; then
-	echo "[parity] FAIL group=$GROUP${EVIDENCE:+ — evidence: $EVIDENCE}"
+	echo "[parity] FAIL group=$GROUP — fixed baseline mismatch"
 	exit 1
 fi
 

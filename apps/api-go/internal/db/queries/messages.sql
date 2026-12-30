@@ -81,3 +81,7 @@ DELETE FROM "Message" WHERE "ownerId" = sqlc.arg(owner_id);
 
 -- name: DeleteAllMessages :execrows
 DELETE FROM "Message";
+
+-- name: CountUnfinishedMessages :one
+SELECT COUNT(*) FROM "Message" WHERE "status" IN ('pending', 'async_pending')
+  OR "id" IN (SELECT "messageId" FROM "MessageDelivery" WHERE "status" = 'pending');

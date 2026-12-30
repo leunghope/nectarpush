@@ -1,6 +1,5 @@
 import { expect, request as pwRequest, type APIRequestContext, type Page } from '@playwright/test';
-import os from 'node:os';
-import path from 'node:path';
+import { ROOT_STATE } from './root-state.mjs';
 
 /** Password the setup project sets for root; later journeys reuse the session. */
 export const ROOT_PASS = 'rootE2ePass123';
@@ -8,7 +7,7 @@ export const ROOT_PASS = 'rootE2ePass123';
 export const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:3100';
 
 /** Root storage state produced by auth.setup.ts and reused by every spec. */
-export const ROOT_STATE = path.join(os.tmpdir(), 'nectarpush-e2e-root.json');
+export { ROOT_STATE };
 
 export type User = {
   id: number;

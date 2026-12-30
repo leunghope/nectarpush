@@ -117,13 +117,13 @@ type Config struct {
 // Service is the settings use case. It is built per request (like every other
 // stage-3 module) and holds only the database handle plus Config.
 type Service struct {
-	queries *db.Queries
+	queries db.Querier
 	cfg     Config
 }
 
 // New builds a Service bound to database.
 func New(database *sql.DB, cfg Config) *Service {
-	return &Service{queries: db.New(database), cfg: cfg}
+	return &Service{queries: db.ForDB(database), cfg: cfg}
 }
 
 // Item is one row of GET /api/options. Field order matches the measured Node

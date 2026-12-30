@@ -87,7 +87,7 @@ func (s *Service) values(ctx context.Context) (map[string]string, error) {
 	if s.database == nil {
 		return nil, ErrNoDatabase
 	}
-	rows, err := db.New(s.database).ListOptions(ctx)
+	rows, err := db.ForDB(s.database).ListOptions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load options: %w", err)
 	}

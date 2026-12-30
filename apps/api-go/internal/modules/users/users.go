@@ -145,7 +145,7 @@ type Config struct {
 // Service is the users module bound to one database.
 type Service struct {
 	db  *sql.DB
-	q   *db.Queries
+	q   db.Querier
 	cfg Config
 }
 
@@ -154,7 +154,7 @@ type Service struct {
 func New(database *sql.DB, cfg Config) *Service {
 	service := &Service{db: database, cfg: cfg}
 	if database != nil {
-		service.q = db.New(database)
+		service.q = db.ForDB(database)
 	}
 	if service.cfg.Now == nil {
 		service.cfg.Now = time.Now

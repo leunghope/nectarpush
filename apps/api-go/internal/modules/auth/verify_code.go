@@ -71,7 +71,7 @@ func (s *Service) sendEmailCode(ctx context.Context, settings Settings, email, p
 }
 
 // ClaimEmailCode lets only one caller consume the latest unused code for this purpose.
-func ClaimEmailCode(ctx context.Context, q *db.Queries, email, code, purpose string, nowMillis func() int64) (bool, error) {
+func ClaimEmailCode(ctx context.Context, q db.Querier, email, code, purpose string, nowMillis func() int64) (bool, error) {
 	row, err := q.GetLatestEmailCode(ctx, db.GetLatestEmailCodeParams{Email: email, Purpose: purpose})
 	if isNoRows(err) {
 		return false, nil

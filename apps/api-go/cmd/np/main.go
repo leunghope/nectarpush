@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,10 +32,19 @@ const (
 var defaultVersion = "0.2.0"
 
 func main() {
-	// `np migrate` is the Prisma-compatible migration runner (T1.3); every
-	// other invocation starts the API server.
-	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		os.Exit(runMigrate(os.Args[2:]))
+	// Operational subcommands are explicit; every other invocation starts the
+	// API server. `np migrate` remains the Prisma-compatible schema runner.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "migrate":
+			os.Exit(runMigrate(os.Args[2:]))
+		case "backup":
+			os.Exit(runBackup(os.Args[2:]))
+		case "restore":
+			os.Exit(runRestore(os.Args[2:]))
+		case "migrate-data":
+			os.Exit(runMigrateData(os.Args[2:]))
+		}
 	}
 
 	cfg := apihttp.Config{
@@ -53,37 +63,61 @@ func main() {
 
 	var database *sql.DB
 	if cfg.DatabaseURL != "" {
-		db, err := apidb.OpenSQLite(cfg.DatabaseURL)
-		if err != nil {
-			slog.Error("open database", "error", err)
-			os.Exit(1)
+		// DATABASE_URL 显式设置但只有空白时按非法配置拒绝；解析/协议/地址
+		// 错误必须在任何本地 SQLite 预检或建库之前失败，绝不能误报成
+		// "local SQLite data directory is not writable"，也不能回显 URL。
+		engine, _, err := apidb.ParseDatabaseURL(cfg.DatabaseURL)
+		if strings.TrimSpace(cfg.DatabaseURL) == "" || err != nil {
+			if err == nil {
+				err = errors.New("database configuration is blank")
+			}
+			slog.Error("database configuration rejected; refusing to start", "error", safeConfigError(err))
+			os.Exit(exitConfig)
 		}
+		// 非 root 容器的挂载升级（旧 root 属主目录/卷）必须显式失败：在打开数据库
+		// 和迁移之前检查本地 SQLite 文件与父目录可写性。远端库无需本地写权限，
+		// 由连接池自行校验。失败时不得碰已有数据或重建空库。
+		if engine == apidb.EngineSQLite {
+			if err := apidb.CheckLocalSQLiteWritable(cfg.DatabaseURL); err != nil {
+				slog.Error("local SQLite data directory is not writable; refusing to start", "error", apidb.SafeDatabaseError(apidb.EngineSQLite, "preflight", err))
+				os.Exit(exitFailure)
+			}
+		}
+		db, openedEngine, err := apidb.OpenDatabaseWithEngine(cfg.DatabaseURL)
+		if err != nil {
+			slog.Error("open database failed; refusing to start", "error", apidb.SafeDatabaseError(engine, "open", err))
+			os.Exit(exitFailure)
+		}
+		engine = openedEngine
 		// T5.2: 启动即迁移，等价 Node entrypoint 的 `prisma migrate deploy`。
 		// 直接调用进程内的 migrator（T1.3，prisma 兼容记账）而不是起子进程：
 		// 单个二进制在空库上也能自己建表。迁移失败必须退出，带着未迁移的
 		// schema 起 HTTP 只会把错误推迟到第一个请求。
 		if err := migrateOnStartup(db); err != nil {
-			slog.Error("database migration failed; refusing to start", "error", err)
-			os.Exit(1)
+			slog.Error("database migration failed; refusing to start", "error", apidb.SafeDatabaseError(engine, "migrate", err))
+			os.Exit(exitFailure)
 		}
 
 		// T5.9: 空库首启建 root 账号，等价 Node SeedService.onModuleInit。
 		// 迁移之后、起 HTTP 之前执行：种不出 root 就和迁移失败一样不得带病
 		// 启动（否则首登 401 只会推迟到第一个请求）。
 		if err := apidb.SeedRoot(context.Background(), db, apihttp.HashPassword); err != nil {
-			slog.Error("root account seed failed; refusing to start", "error", err)
-			os.Exit(1)
+			slog.Error("root account seed failed; refusing to start", "error", apidb.SafeDatabaseError(engine, "seed", err))
+			os.Exit(exitFailure)
 		}
+		slog.Info("database ready", "engine", string(engine))
 
 		if pending, err := unfinished(db); err != nil {
-			slog.Error("cannot inspect pending deliveries", "error", err)
+			slog.Error("cannot inspect pending deliveries", "error", apidb.SafeDatabaseError(engine, "inspect pending deliveries", err))
 		} else if pending > 0 {
 			slog.Warn("unfinished messages detected; no automatic resend", "count", pending)
 		}
 		database = db
 		defer func() { _ = database.Close() }()
 	} else {
-		slog.Warn("DATABASE_URL is not set; starting without a database (migrations skipped)")
+		// 未设置或显式为空：保留文档化的无数据库模式（/api/health 报
+		// database=degraded）。这不是数据库验证通过，生产必须显式配置。
+		slog.Warn("DATABASE_URL is not set or empty; starting without a database (migrations skipped; database=degraded)")
 	}
 
 	addr := ":" + port()
@@ -131,10 +165,8 @@ func waitForTasks(ctx context.Context, tasks *sync.WaitGroup) bool {
 }
 
 func unfinished(database *sql.DB) (int, error) {
-	var n int
-	err := database.QueryRow(`SELECT COUNT(*) FROM Message WHERE status IN ('pending','async_pending')
-		OR id IN (SELECT messageId FROM MessageDelivery WHERE status='pending')`).Scan(&n)
-	return n, err
+	n, err := apidb.ForDB(database).CountUnfinishedMessages(context.Background())
+	return int(n), err
 }
 
 // migrateOnStartup applies the embedded migrations through the connection pool

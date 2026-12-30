@@ -158,7 +158,7 @@ type Config struct {
 // Service implements the webhooks module.
 type Service struct {
 	db            *sql.DB
-	q             *db.Queries
+	q             db.Querier
 	delivery      Delivery
 	options       *push.Options
 	publicBaseURL string
@@ -175,7 +175,7 @@ func New(database *sql.DB, cfg Config) *Service {
 	}
 	return &Service{
 		db:            database,
-		q:             db.New(database),
+		q:             db.ForDB(database),
 		delivery:      cfg.Delivery,
 		options:       cfg.Options,
 		publicBaseURL: cfg.PublicBaseURL,

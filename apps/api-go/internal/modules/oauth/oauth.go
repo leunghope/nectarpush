@@ -154,7 +154,7 @@ func (s *Service) LoadSettings(ctx context.Context) (Settings, error) {
 	for key, value := range public.Defaults {
 		values[key] = value
 	}
-	rows, err := db.New(s.database).ListOptions(ctx)
+	rows, err := db.ForDB(s.database).ListOptions(ctx)
 	if err != nil {
 		return Settings{}, err
 	}

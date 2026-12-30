@@ -22,6 +22,7 @@ import (
 	stdhttp "net/http"
 
 	"github.com/leunghope/nectarpush/apps/api-go/api"
+	apidb "github.com/leunghope/nectarpush/apps/api-go/internal/db"
 	"github.com/leunghope/nectarpush/apps/api-go/internal/modules/public"
 )
 
@@ -86,7 +87,9 @@ func (r publicTurnstileResponse) VisitGetTurnstileSiteKeyResponse(w stdhttp.Resp
 // with database "ok"/"degraded" — no change needed.
 func (s *Server) Health(_ context.Context, _ api.HealthRequestObject) (api.HealthResponseObject, error) {
 	database := api.HealthDataDatabaseDegraded
+	engine := "none"
 	if s.deps.DB != nil {
+		engine = string(apidb.EngineOf(s.deps.DB))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if err := s.deps.DB.PingContext(ctx); err == nil {
@@ -97,7 +100,7 @@ func (s *Server) Health(_ context.Context, _ api.HealthRequestObject) (api.Healt
 		Status:        api.HealthDataStatusOk,
 		UptimeSeconds: int(time.Since(s.startedAt) / time.Second),
 		Database:      database,
-	}}, nil
+	}, engine: engine}, nil
 }
 
 // GetAbout is GET /api/public/about:

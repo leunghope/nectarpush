@@ -6297,15 +6297,31 @@ type HealthResponseObject interface {
 	VisitHealthResponse(w http.ResponseWriter) error
 }
 
-type Health200JSONResponse HealthEnvelope
+type Health200ResponseHeaders struct {
+	XNectarPushDatabaseEngine *string
+}
+
+type Health200JSONResponse struct {
+	Body    HealthEnvelope
+	Headers Health200ResponseHeaders
+}
 
 func (response Health200JSONResponse) VisitHealthResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XNectarPushDatabaseEngine != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-NectarPush-Database-Engine", *response.Headers.XNectarPushDatabaseEngine, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-NectarPush-Database-Engine: %w", err)
+			}
+			w.Header().Set("X-NectarPush-Database-Engine", v)
+		}
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err

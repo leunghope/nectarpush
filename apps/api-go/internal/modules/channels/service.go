@@ -271,7 +271,7 @@ func (s *Service) Update(ctx context.Context, ownerID, id int64, input UpdateInp
 		return View{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := s.q.WithTx(tx)
+	q := db.TxQueries(s.db, tx)
 	before, err := q.GetChannelByIDAndOwner(ctx, db.GetChannelByIDAndOwnerParams{ID: id, OwnerID: ownerID})
 	if err != nil {
 		return View{}, err
@@ -284,10 +284,10 @@ func (s *Service) Update(ctx context.Context, ownerID, id int64, input UpdateInp
 		return View{}, err
 	}
 	if before.Name != updated.Name {
-		if _, err := tx.ExecContext(ctx, `UPDATE User SET defaultChannel=? WHERE id=? AND defaultChannel=?`, updated.Name, ownerID, before.Name); err != nil {
+		if err := q.RenameUserDefaultChannel(ctx, db.RenameUserDefaultChannelParams{NewName: sql.NullString{String: updated.Name, Valid: true}, OwnerID: ownerID, OldName: sql.NullString{String: before.Name, Valid: true}}); err != nil {
 			return View{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE Webhook SET targetChannel=? WHERE ownerId=? AND targetChannel=?`, updated.Name, ownerID, before.Name); err != nil {
+		if err := q.RenameWebhookTargetChannel(ctx, db.RenameWebhookTargetChannelParams{NewName: updated.Name, OwnerID: ownerID, OldName: before.Name}); err != nil {
 			return View{}, err
 		}
 	}
@@ -305,7 +305,7 @@ func (s *Service) Delete(ctx context.Context, ownerID, id int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	queries := s.q.WithTx(tx)
+	queries := db.TxQueries(s.db, tx)
 	row, err := queries.GetChannelByIDAndOwner(ctx, db.GetChannelByIDAndOwnerParams{ID: id, OwnerID: ownerID})
 	if isNoRows(err) {
 		return newError(CodeChannelNotFound, "渠道不存在")
@@ -313,12 +313,15 @@ func (s *Service) Delete(ctx context.Context, ownerID, id int64) error {
 	if err != nil {
 		return err
 	}
-	var referenced bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM User WHERE id=? AND defaultChannel=?)
-		OR EXISTS(SELECT 1 FROM Webhook WHERE ownerId=? AND targetChannel=?)`, ownerID, row.Name, ownerID, row.Name).Scan(&referenced)
+	referenceCount, err := queries.ChannelReferences(ctx, db.ChannelReferencesParams{
+		OwnerID:     ownerID,
+		DefaultName: sql.NullString{String: row.Name, Valid: true},
+		TargetName:  row.Name,
+	})
 	if err != nil {
 		return err
 	}
+	referenced := referenceCount > 0
 	all, err := queries.ListChannelsByOwner(ctx, db.ListChannelsByOwnerParams{OwnerID: ownerID})
 	if err != nil {
 		return err

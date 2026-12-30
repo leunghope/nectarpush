@@ -5,11 +5,9 @@
 #
 #   bash scripts/go-parity-all.sh                 # all groups
 #   bash scripts/go-parity-all.sh push options    # a subset (debugging)
-#   bash scripts/go-parity-all.sh --record FILE   # new candidate after full dual run
-#   bash scripts/go-parity-all.sh --replay        # Go only, pinned Node responses
+#   bash scripts/go-parity-all.sh --replay        # explicit Go-only pinned replay (default)
 #
 # Environment:
-#   NP_PARITY_NODE_PORT   Node API port for the per-group runs (default 3100)
 #   NP_PARITY_GO_PORT     Go API port                    (default 3200)
 #   NP_SEED_PORT          port used while seeding the db (default 3199)
 #   NP_PARITY_UPSTREAM_PORT  channels-test fake upstream (default 3279; if that
@@ -26,9 +24,10 @@
 #   messages.db                build-fixture-db.sh (fixed messages/deliveries)
 #   channels-test.db           channels-test-fixture.cjs
 #
-# Two local servers are started for the groups that need them:
+# Only the Go API and deterministic fixture helpers are started:
 #   python3 fixture-server.py  127.0.0.1:3399  (options OIDC, update release API)
-#   node channels-test-upstream.cjs 127.0.0.1:3279 (channels-test webhook/bark/onebot)
+#   node channels-test-upstream.cjs 127.0.0.1:3279 (independent mock upstream fixture)
+# Node.js is retained only for independent fixture tooling, never as an API backend.
 # The fixture-server port is fixed by the case files (3399 is written into the
 # request bodies), so the script refuses to start if it is already in use. The
 # channels-test upstream port lives only in the fixture database, which this
@@ -42,7 +41,6 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR" || exit 2
 
-NODE_PORT="${NP_PARITY_NODE_PORT:-3100}"
 GO_PORT="${NP_PARITY_GO_PORT:-3200}"
 SEED_PORT="${NP_SEED_PORT:-3199}"
 FIXTURE_PORT=3399
@@ -91,21 +89,17 @@ command -v sqlite3 >/dev/null 2>&1 || die "sqlite3 not found"
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
 command -v node >/dev/null 2>&1 || die "node not found"
 
-mode=dual
+mode=replay
 baseline=scripts/go-parity/node.sha256
 case "${1:-}" in
-  --record)
-    [ "$#" -eq 2 ] && [ -n "$2" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || die "supply a new output file"
-    mode=record
-    candidate=$2
-    shift 2 ;;
   --replay)
-    [ "$#" -eq 1 ] && [ -s "$baseline" ] || die "replay requires the full Node baseline"
-    mode=replay
+    [ "$#" -eq 1 ] && [ -s "$baseline" ] || die "replay requires the full fixed baseline"
     shift ;;
+  --record)
+    die "record mode was removed: the retired Node backend cannot regenerate independent expectations" ;;
 esac
-if [ "$mode" = record ]; then mkdir "$TMP_DIR/results" || die "cannot prepare results"; fi
-if [ "$mode" != dual ]; then unset npm_package_version; fi
+[ -s "$baseline" ] || die "fixed baseline is missing or empty: $baseline"
+unset npm_package_version NP_API_RUNTIME
 
 if port_in_use "$FIXTURE_PORT"; then
   die "port $FIXTURE_PORT is already in use; cases/options.txt hardcodes it. Free it or stop the other process, then re-run."
@@ -130,25 +124,19 @@ echo "[all] work dir: $TMP_DIR"
 echo "[all] mode=$mode go port=$GO_PORT seed port=$SEED_PORT"
 binary="$TMP_DIR/np-go"
 env -u GOROOT go -C apps/api-go build -o "$binary" ./cmd/np || die "Go build failed"
-seed_binary=""
-if [ "$mode" = replay ]; then
-  seed_binary=$binary
-  awk '{print $1}' "$baseline" | LC_ALL=C sort -u >"$TMP_DIR/groups" || die "cannot read baseline"
-  for f in scripts/go-parity/cases/*.txt; do basename "$f" .txt; done | LC_ALL=C sort >"$TMP_DIR/current"
-  cmp -s "$TMP_DIR/groups" "$TMP_DIR/current" || die "case groups differ from baseline"
-fi
+seed_binary="$binary"
+awk '{print $1}' "$baseline" | LC_ALL=C sort -u >"$TMP_DIR/groups" || die "cannot read baseline"
+for f in scripts/go-parity/cases/*.txt; do basename "$f" .txt; done | LC_ALL=C sort >"$TMP_DIR/current"
+cmp -s "$TMP_DIR/groups" "$TMP_DIR/current" || die "case groups differ from baseline"
 
 # ---------------------------------------------------------------- fixtures
 echo "[all] seeding database ..."
 NP_SEED_PORT="$SEED_PORT" bash scripts/go-parity/seed-db.sh "$TMP_DIR/seed.db" "$seed_binary" \
   >"$TMP_DIR/seed.log" 2>&1 || { tail -20 "$TMP_DIR/seed.log" >&2; die "seed-db.sh failed (log: $TMP_DIR/seed.log)"; }
 
-# Node and Go seed at different wall-clock times on separate runs. Fix the
-# synthetic input, keeping all created_at response fields in the comparison.
-if [ "$mode" != dual ]; then
-  changed=$(sqlite3 "$TMP_DIR/seed.db" "UPDATE User SET createdAt=1700000000000 WHERE role='root'; SELECT changes();") || die "cannot set seed time"
-  [ "$changed" = 1 ] || die "expected one seeded root"
-fi
+# Pin the synthetic seed time so created_at response fields stay deterministic.
+changed=$(sqlite3 "$TMP_DIR/seed.db" "UPDATE User SET createdAt=1700000000000 WHERE role='root'; SELECT changes();") || die "cannot set seed time"
+[ "$changed" = 1 ] || die "expected one seeded root"
 
 echo "[all] building fixtures ..."
 bash scripts/go-parity/build-push-fixture.sh "$TMP_DIR/seed.db" "$TMP_DIR/push-fixture.db" \
@@ -229,12 +217,12 @@ for g in "${groups[@]}"; do
   if [ "$g" = "update" ]; then
     env -u APP_VERSION -u UPDATE_CHECK_URL \
       APP_VERSION=1.2.3 UPDATE_CHECK_URL="http://127.0.0.1:$FIXTURE_PORT/release.json" \
-      NP_PARITY_NODE_PORT="$NODE_PORT" NP_PARITY_GO_PORT="$GO_PORT" \
-      bash scripts/go-http-parity.sh "$db" "$g" "$mode" "$binary" >"$log" 2>&1
+      NP_PARITY_GO_PORT="$GO_PORT" \
+      bash scripts/go-http-parity.sh "$db" "$g" replay "$binary" >"$log" 2>&1
   else
     env -u APP_VERSION -u UPDATE_CHECK_URL \
-      NP_PARITY_NODE_PORT="$NODE_PORT" NP_PARITY_GO_PORT="$GO_PORT" \
-      bash scripts/go-http-parity.sh "$db" "$g" "$mode" "$binary" >"$log" 2>&1
+      NP_PARITY_GO_PORT="$GO_PORT" \
+      bash scripts/go-http-parity.sh "$db" "$g" replay "$binary" >"$log" 2>&1
   fi
 
   rc=$?
@@ -279,8 +267,5 @@ if [ "${#failed_groups[@]}" -gt 0 ]; then
   exit 1
 fi
 
-if [ "$mode" = record ]; then
-  (set -C; cat "$TMP_DIR"/results/*.sha256 >"$candidate") || die "cannot write new baseline"
-fi
-echo "[all] all ${#groups[@]} group(s) passed with 0 diff"
+echo "[all] all ${#groups[@]} group(s) passed with 0 diff against the pinned baseline"
 exit 0

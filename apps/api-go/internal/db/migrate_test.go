@@ -441,41 +441,70 @@ func TestMigrateBookkeepingFormat(t *testing.T) {
 	wantNames := []string{initMigration, oauthMigration, webhookMigration}
 	wantChecksums := []string{checksumInit, checksumOAuth, checksumWebhook}
 
-	ids := make(map[string]bool, len(rows))
-	for i, row := range rows {
-		if row.MigrationName != wantNames[i] {
-			t.Errorf("row %d migration_name = %q, want %q", i, row.MigrationName, wantNames[i])
+	wantByName := make(map[string]string, len(wantNames))
+	for i, name := range wantNames {
+		wantByName[name] = wantChecksums[i]
+	}
+	if len(wantByName) != len(wantNames) {
+		t.Fatalf("expected migration names are not unique")
+	}
+	rowsByName := make(map[string]bookkeepingRow, len(rows))
+	for _, row := range rows {
+		if _, ok := wantByName[row.MigrationName]; !ok {
+			t.Errorf("unexpected bookkeeping migration_name = %q", row.MigrationName)
 		}
-		if row.Checksum != wantChecksums[i] {
-			t.Errorf("row %d checksum = %s, want %s", i, row.Checksum, wantChecksums[i])
+		if _, duplicate := rowsByName[row.MigrationName]; duplicate {
+			t.Errorf("duplicate bookkeeping migration_name = %q", row.MigrationName)
+		}
+		rowsByName[row.MigrationName] = row
+	}
+
+	// loadBookkeeping orders by (started_at, id). Migrations that complete within
+	// the same millisecond tie on started_at, so the random UUIDv4 id is not a
+	// stable application-order tie-breaker. Validate each migration by name and
+	// check application order through non-decreasing start timestamps instead.
+	ids := make(map[string]bool, len(rows))
+	var prevStarted int64
+	for i, wantName := range wantNames {
+		row, ok := rowsByName[wantName]
+		if !ok {
+			t.Errorf("missing bookkeeping row for migration %q", wantName)
+			continue
+		}
+		if wantChecksum := wantByName[wantName]; row.Checksum != wantChecksum {
+			t.Errorf("migration %q checksum = %s, want %s", wantName, row.Checksum, wantChecksum)
 		}
 		if strings.HasSuffix(row.MigrationName, ".sql") {
 			t.Errorf("migration_name %q keeps the .sql suffix", row.MigrationName)
 		}
 		if !row.StartedAt.Valid {
-			t.Errorf("row %d started_at is NULL", i)
+			t.Errorf("migration %q started_at is NULL", wantName)
 		}
 		if !row.FinishedAt.Valid {
-			t.Errorf("row %d finished_at is NULL", i)
+			t.Errorf("migration %q finished_at is NULL", wantName)
 		}
 		if row.StartedAt.Int64 < before || row.StartedAt.Int64 > after {
-			t.Errorf("row %d started_at = %d, outside test window [%d, %d]", i, row.StartedAt.Int64, before, after)
+			t.Errorf("migration %q started_at = %d, outside test window [%d, %d]", wantName, row.StartedAt.Int64, before, after)
 		}
 		if row.FinishedAt.Int64 < row.StartedAt.Int64 || row.FinishedAt.Int64 > after {
-			t.Errorf("row %d finished_at = %d, started_at = %d, want started <= finished <= %d",
-				i, row.FinishedAt.Int64, row.StartedAt.Int64, after)
+			t.Errorf("migration %q finished_at = %d, started_at = %d, want started <= finished <= %d",
+				wantName, row.FinishedAt.Int64, row.StartedAt.Int64, after)
 		}
+		if i > 0 && row.StartedAt.Int64 < prevStarted {
+			t.Errorf("migration %q started_at = %d precedes previous migration start %d", wantName, row.StartedAt.Int64, prevStarted)
+		}
+		prevStarted = row.StartedAt.Int64
 		if !row.AppliedStepsCount.Valid || row.AppliedStepsCount.Int64 != 1 {
-			t.Errorf("row %d applied_steps_count = %+v, want 1", i, row.AppliedStepsCount)
+			t.Errorf("migration %q applied_steps_count = %+v, want 1", wantName, row.AppliedStepsCount)
 		}
 		if row.RolledBackAt.Valid {
-			t.Errorf("row %d rolled_back_at = %d, want NULL for an applied migration", i, row.RolledBackAt.Int64)
+			t.Errorf("migration %q rolled_back_at = %d, want NULL for an applied migration", wantName, row.RolledBackAt.Int64)
 		}
 		if row.Logs.Valid {
-			t.Errorf("row %d logs = %q, want NULL for an applied migration", i, row.Logs.String)
+			t.Errorf("migration %q logs = %q, want NULL for an applied migration", wantName, row.Logs.String)
 		}
 		if len(row.ID) != 36 || row.ID[14] != '4' || !strings.ContainsRune("89ab", rune(row.ID[19])) {
-			t.Errorf("row %d id = %q, want a uuidv4 (version nibble 4, variant 8/9/a/b)", i, row.ID)
+			t.Errorf("migration %q id = %q, want a uuidv4 (version nibble 4, variant 8/9/a/b)", wantName, row.ID)
 		}
 		if ids[row.ID] {
 			t.Errorf("duplicate migration id %q", row.ID)
@@ -490,7 +519,7 @@ func TestMigrateBookkeepingFormat(t *testing.T) {
 			t.Fatalf("query typeof for %s: %v", row.MigrationName, err)
 		}
 		if startedType != "integer" || finishedType != "integer" || stepsType != "integer" {
-			t.Errorf("row %d storage types = (%s, %s, %s), want all integer", i, startedType, finishedType, stepsType)
+			t.Errorf("migration %q storage types = (%s, %s, %s), want all integer", wantName, startedType, finishedType, stepsType)
 		}
 	}
 

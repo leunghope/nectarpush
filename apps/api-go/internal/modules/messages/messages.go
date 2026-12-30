@@ -163,7 +163,7 @@ type Broadcaster interface {
 // Service implements the messages endpoints.
 type Service struct {
 	push        *push.Service
-	queries     *db.Queries
+	queries     db.Querier
 	delivery    *push.DeliveryService
 	broadcaster Broadcaster
 }
@@ -182,7 +182,7 @@ func New(database *sql.DB, cfg Config) *Service {
 		hub = realtime.Default()
 	}
 	return &Service{
-		queries:     db.New(database),
+		queries:     db.ForDB(database),
 		delivery:    pushService.Delivery(),
 		push:        pushService,
 		broadcaster: hub,
@@ -200,7 +200,7 @@ func (s *Service) WithBroadcaster(broadcaster Broadcaster) *Service {
 
 // Queries exposes the sqlc handle for tests and for the HTTP layer when it
 // needs a cheap existence check.
-func (s *Service) Queries() *db.Queries { return s.queries }
+func (s *Service) Queries() db.Querier { return s.queries }
 
 // Summary is the list item shape (messages.service.ts summary()).
 type Summary struct {

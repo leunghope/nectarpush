@@ -12,7 +12,7 @@ func SoftDeleteAccount(ctx context.Context, database *sql.DB, data SoftDeleteUse
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := New(tx)
+	q := TxQueries(database, tx)
 	if err := q.SoftDeleteUser(ctx, data); err != nil {
 		return err
 	}

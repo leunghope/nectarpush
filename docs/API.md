@@ -120,7 +120,7 @@ curl -sS "$NP_BASE_URL/api/messages/$NP_UUID/status"
 - `config_schema.fields[]`：`{ key, label, type(string|password|number|boolean|select|multiselect|textarea), required, secret, placeholder?, help?, default?, options?, options_source? }` → 前端据此渲染动态表单；`secret=true` 渲染密码框、响应不返回明文、写入数据库前加密。
 - `options_source`：字段的可选值来源。目前只有 `channels`（候选 = 当前用户名下的通道，值取通道 id 字符串，标签由前端渲染成「名称 · 类型」），群组通道的「子通道」用它；设置后 `options` 被忽略。
 - `hidden`：类型级布尔值，`true` 表示不再出现在新建通道的类型列表，但注册表、已有通道与 `POST /api/channels` 仍照常支持（当前仅 `none`）。
-- `guide`（可选）：`{ summary, steps[], links[{label,url}], note? }`，协议级配置指引，由后端 `apps/api/src/channels/guides.ts` 提供；前端在编辑页「协议类型」下方渲染，draft 类型的指引会标注骨架未联调。
+- `guide`（可选）：`{ summary, steps[], links[{label,url}], note? }`，协议级配置指引，由 Go 后端 `apps/api-go/internal/channels/registry.go` 的静态通道注册表提供；前端在编辑页「协议类型」下方渲染，draft 类型的指引会标注骨架未联调。
 
 下表列出类型和关键配置。具体表单以运行实例的类型描述为准。
 
@@ -211,6 +211,8 @@ curl -sS "$NP_BASE_URL/api/messages/$NP_UUID/status"
 ### 7.4 公开
 
 `GET /api/public/about`、`GET /api/public/announcement`、`GET /api/public/footer`、`GET /api/public/turnstile-sitekey`、`GET /api/public/branding`（`{site_name, site_name_en, icon}`，驱动站点品牌/标题/图标）、`GET /api/health`、`GET /api/version`（均免鉴权，全局限流保护）。
+
+`GET /api/health` 的响应头 `X-NectarPush-Database-Engine` 标识当前数据库引擎，取值为 `sqlite`、`mysql`、`postgres` 或 `none`（无数据库模式）。该响应头不包含连接地址或凭据。
 
 ### 7.5 检查更新（root）
 

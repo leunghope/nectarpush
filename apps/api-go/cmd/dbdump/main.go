@@ -38,6 +38,11 @@
 // The database is opened read-only via `file:<path>?mode=ro`, so a missing or
 // unwritable file fails instead of being created. Any error (bad flag, missing
 // file, SQL failure, unexpected driver type) is written to stderr and exits 2.
+//
+// Safety: dbdump only reads local SQLite files. Database URLs (and any other
+// --db value that is not a local file path) are rejected, and diagnostics never
+// echo the --db value, positional arguments, or raw driver errors, so a
+// mistyped URL cannot leak credentials into logs or CI output.
 package main
 
 import (
@@ -45,6 +50,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -59,55 +65,96 @@ import (
 )
 
 func main() {
-	dbPath := flag.String("db", "", "SQLite database file (opened read-only)")
-	excludeTables := flag.String("exclude-table", "", "comma-separated table names to omit, e.g. _prisma_migrations")
-	flag.Usage = func() {
-		_, _ = fmt.Fprintln(flag.CommandLine.Output(), "usage: dbdump --db <path> [--exclude-table _prisma_migrations]")
-		flag.PrintDefaults()
+	fs := flag.NewFlagSet("dbdump", flag.ContinueOnError)
+	// Parse errors can echo user-supplied values; suppress them and print only
+	// the fixed usage text.
+	fs.SetOutput(io.Discard)
+	dbPath := fs.String("db", "", "SQLite database file (opened read-only)")
+	excludeTables := fs.String("exclude-table", "", "comma-separated table names to omit, e.g. _prisma_migrations")
+	usage := func() {
+		_, _ = fmt.Fprintln(os.Stderr, "usage: dbdump --db <path> [--exclude-table _prisma_migrations]")
+		fs.PrintDefaults()
 	}
-	flag.Parse()
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "dbdump: invalid arguments")
+		usage()
+		os.Exit(2)
+	}
 
 	if *dbPath == "" {
 		fmt.Fprintln(os.Stderr, "dbdump: --db is required")
-		flag.Usage()
+		usage()
 		os.Exit(2)
 	}
-	if flag.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "dbdump: unexpected argument %q\n", flag.Arg(0))
-		flag.Usage()
+	if err := validateLocalSQLitePath(*dbPath); err != nil {
+		fmt.Fprintf(os.Stderr, "dbdump: %v\n", err)
+		os.Exit(2)
+	}
+	if fs.NArg() != 0 {
+		// Never echo positional arguments: they may contain credentials.
+		fmt.Fprintln(os.Stderr, "dbdump: unexpected arguments")
+		usage()
 		os.Exit(2)
 	}
 
-	if err := run(*dbPath, *excludeTables); err != nil {
+	if err := run(*dbPath, *excludeTables, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "dbdump: %v\n", err)
 		os.Exit(2)
 	}
 }
 
-// run opens dbPath read-only and writes the dump JSON to stdout.
-func run(dbPath, excludeTables string) error {
+// validateLocalSQLitePath rejects anything that looks like a database URL or
+// SQLite URI. dbdump only accepts a local file path; accepting a URL here would
+// send credentials through filesystem APIs and into error messages.
+func validateLocalSQLitePath(dbPath string) error {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" {
+		return errors.New("database path is empty")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "://") ||
+		strings.HasPrefix(lower, "mysql:") ||
+		strings.HasPrefix(lower, "postgres:") ||
+		strings.HasPrefix(lower, "postgresql:") ||
+		strings.HasPrefix(lower, "file:") {
+		return errors.New("--db must be a local SQLite file path, not a database URL")
+	}
+	return nil
+}
+
+// run opens dbPath read-only and writes the dump JSON to w.
+// Every returned error is a credential-free classification: raw filesystem and
+// driver errors can contain the path (or a URL the path was derived from) and
+// are deliberately not echoed.
+func run(dbPath, excludeTables string, w io.Writer) error {
+	if err := validateLocalSQLitePath(dbPath); err != nil {
+		return err
+	}
 	abs, err := filepath.Abs(dbPath)
 	if err != nil {
-		return fmt.Errorf("resolve db path: %w", err)
+		return errors.New("resolve database path failed")
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return fmt.Errorf("db file: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("database file not found")
+		}
+		return errors.New("database file is not accessible")
 	}
 	if fi.IsDir() {
-		return fmt.Errorf("db path is a directory: %s", abs)
+		return errors.New("database path is a directory")
 	}
 
 	db, err := sql.Open("sqlite", sqliteFileURI(abs))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", abs, err)
+		return errors.New("failed to open database read-only")
 	}
 	defer func() { _ = db.Close() }()
 	// One connection keeps the snapshot (and PRAGMA state) stable; the dump is
 	// sequential anyway.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
-		return fmt.Errorf("open %s (read-only): %w", abs, err)
+		return errors.New("failed to open database read-only")
 	}
 
 	excluded := parseExcludeList(excludeTables)
@@ -133,7 +180,7 @@ func run(dbPath, excludeTables string) error {
 		doc.Tables[table] = rows
 	}
 
-	return writeJSON(os.Stdout, doc)
+	return writeJSON(w, doc)
 }
 
 // sqliteFileURI builds a read-only SQLite URI. The characters SQLite treats as
@@ -162,7 +209,7 @@ func listTables(db *sql.DB) ([]string, error) {
 	const q = `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
 	rows, err := db.Query(q)
 	if err != nil {
-		return nil, fmt.Errorf("list tables: %w", err)
+		return nil, errors.New("list tables failed")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -170,12 +217,12 @@ func listTables(db *sql.DB) ([]string, error) {
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("list tables: %w", err)
+			return nil, errors.New("list tables failed")
 		}
 		tables = append(tables, name)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list tables: %w", err)
+		return nil, errors.New("list tables failed")
 	}
 	// ORDER BY name is already byte order, but sorting here documents the
 	// contract and keeps the output independent of the query plan.
@@ -234,7 +281,7 @@ func tableColumns(db *sql.DB, table string) ([]column, error) {
 	const q = `SELECT name, type, pk FROM pragma_table_info(?) ORDER BY cid`
 	rows, err := db.Query(q, table)
 	if err != nil {
-		return nil, fmt.Errorf("columns of %q: %w", table, err)
+		return nil, errors.New("read table schema failed")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -242,15 +289,15 @@ func tableColumns(db *sql.DB, table string) ([]column, error) {
 	for rows.Next() {
 		var c column
 		if err := rows.Scan(&c.name, &c.declType, &c.pkPos); err != nil {
-			return nil, fmt.Errorf("columns of %q: %w", table, err)
+			return nil, errors.New("read table schema failed")
 		}
 		cols = append(cols, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("columns of %q: %w", table, err)
+		return nil, errors.New("read table schema failed")
 	}
 	if len(cols) == 0 {
-		return nil, fmt.Errorf("table %q reported no columns", table)
+		return nil, errors.New("read table schema failed: table reported no columns")
 	}
 	return cols, nil
 }
@@ -285,7 +332,7 @@ func dumpTable(db *sql.DB, table string, cols []column) ([]row, error) {
 
 	rows, err := db.Query(query)
 	if err != nil {
-		return nil, fmt.Errorf("dump %q: %w", table, err)
+		return nil, errors.New("dump table failed")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -298,20 +345,20 @@ func dumpTable(db *sql.DB, table string, cols []column) ([]row, error) {
 	out := make([]row, 0)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
-			return nil, fmt.Errorf("dump %q: %w", table, err)
+			return nil, errors.New("dump table failed")
 		}
 		r := make(row, len(cols))
 		for i, c := range cols {
 			v, err := normalizeValue(c.name, raw[i])
 			if err != nil {
-				return nil, fmt.Errorf("dump %q: %w", table, err)
+				return nil, fmt.Errorf("dump table failed: %v", err)
 			}
 			r[i] = cell{name: c.name, value: v}
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("dump %q: %w", table, err)
+		return nil, errors.New("dump table failed")
 	}
 	return out, nil
 }
@@ -395,7 +442,7 @@ func writeJSON(w io.Writer, doc dumpDoc) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("write json: %w", err)
+		return errors.New("write json failed")
 	}
 	return nil
 }

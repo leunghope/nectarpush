@@ -31,7 +31,7 @@ type Settings struct {
 
 // loadSettings reads the whole Option table (one SELECT) and merges it over
 // public.Defaults, which is a verbatim copy of DEFAULT_OPTIONS.
-func loadSettings(ctx context.Context, queries *db.Queries) (Settings, error) {
+func loadSettings(ctx context.Context, queries db.Querier) (Settings, error) {
 	values := make(map[string]string, len(public.Defaults))
 	for key, value := range public.Defaults {
 		values[key] = value

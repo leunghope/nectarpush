@@ -49,6 +49,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -93,16 +94,168 @@ type Migration struct {
 	Checksum string
 }
 
-// MigrationStatus is the Prisma-compatible applied/pending accounting.
+// MigrationStatus is the Prisma-compatible applied/pending accounting. Unknown
+// and Interrupted are safety diagnostics: any non-empty value means the ledger
+// cannot be continued and InspectMigrations/ApplyMigrations return an error.
 type MigrationStatus struct {
 	Applied      int
 	Pending      int
 	PendingNames []string
+	// Unknown lists recorded migration names that are not part of the embedded
+	// migration set. Unknown rows are rejected regardless of their state so an
+	// older binary or a different application cannot silently share a ledger.
+	Unknown []string
+	// Interrupted lists recorded migrations that started but were neither
+	// finished nor rolled back (crash window or partially applied MySQL DDL).
+	Interrupted []string
 }
 
-// String renders the fixed CLI status line: "applied N, pending M".
+// String renders the fixed CLI status line: "applied N, pending M". The
+// applied/pending prefix is a stable contract with the CLI and scripts; safety
+// diagnostics are appended only when present.
 func (s MigrationStatus) String() string {
-	return fmt.Sprintf("applied %d, pending %d", s.Applied, s.Pending)
+	line := fmt.Sprintf("applied %d, pending %d", s.Applied, s.Pending)
+	if len(s.Interrupted) > 0 {
+		line += fmt.Sprintf(", interrupted %d", len(s.Interrupted))
+	}
+	if len(s.Unknown) > 0 {
+		line += fmt.Sprintf(", unknown %d", len(s.Unknown))
+	}
+	return line
+}
+
+// migrationTestHook is a test-only observation point invoked around migration
+// statements so subprocess tests can pause a real migration and SIGKILL it at
+// a deterministic point. Production builds never assign it (it stays nil) and
+// no environment variable is consulted in production code. Only tests in this
+// package set it.
+var migrationTestHook func(stage, engine, migrationName string, step, total int)
+
+func notifyMigrationTestHook(stage, engine, migrationName string, step, total int) {
+	if migrationTestHook != nil {
+		migrationTestHook(stage, engine, migrationName, step, total)
+	}
+}
+
+var (
+	migrationURLPattern        = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]+`)
+	migrationCredentialPattern = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|dsn|sslrootcert|ssl-ca)\s*[=:]\s*[^\s,;)]+`)
+	mysqlAccountPattern        = regexp.MustCompile(`'[^']*'@'[^']*'`)
+	pgAccountPattern           = regexp.MustCompile(`(?i)(for user\s+)"[^"]*"`)
+)
+
+// sanitizeMigrationDiagnosticText removes credentials and URL userinfo from a
+// driver/SQL error before it is written to a migration ledger or returned to a
+// caller. Diagnostics such as "no such table: Name" stay intact.
+func sanitizeMigrationDiagnosticText(text string) string {
+	text = strings.TrimSpace(text)
+	text = migrationURLPattern.ReplaceAllString(text, "[redacted-url]")
+	text = migrationCredentialPattern.ReplaceAllString(text, "$1=[redacted]")
+	text = mysqlAccountPattern.ReplaceAllString(text, "'[redacted]'@'[redacted]'")
+	text = pgAccountPattern.ReplaceAllString(text, `$1"[redacted]"`)
+	runes := []rune(text)
+	if len(runes) > 600 {
+		text = string(runes[:600]) + "…"
+	}
+	return text
+}
+
+func sanitizeMigrationError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeMigrationDiagnosticText(err.Error())
+}
+
+// recordedMigration is one normalized ledger row used by the shared history
+// validation for SQLite and the remote engines.
+type recordedMigration struct {
+	Name       string
+	Checksum   string
+	Finished   bool
+	RolledBack bool
+}
+
+// validateMigrationHistory enforces the migration-history contract shared by
+// all engines: recorded names must belong to the embedded set (finished or
+// not), no row may be unfinished (started without finish/rollback), applied
+// checksums must match the embedded bytes, and conflicting applied rows are
+// rejected. It is pure: callers load the ledger rows first.
+func validateMigrationHistory(migrations []Migration, rows []recordedMigration, ledgerTable string) (MigrationStatus, error) {
+	var status MigrationStatus
+	migrations = sortMigrations(migrations)
+	known := make(map[string]struct{}, len(migrations))
+	for _, migration := range migrations {
+		known[migration.Name] = struct{}{}
+	}
+
+	var unknown []string
+	unknownSeen := make(map[string]bool)
+	var interrupted []string
+	interruptedSeen := make(map[string]bool)
+	applied := make(map[string]string)
+	var conflicts []string
+
+	for _, row := range rows {
+		if _, ok := known[row.Name]; !ok {
+			if !unknownSeen[row.Name] {
+				unknownSeen[row.Name] = true
+				unknown = append(unknown, row.Name)
+			}
+		}
+		if !row.Finished && !row.RolledBack {
+			if !interruptedSeen[row.Name] {
+				interruptedSeen[row.Name] = true
+				interrupted = append(interrupted, row.Name)
+			}
+		}
+		if row.Finished && !row.RolledBack {
+			if previous, ok := applied[row.Name]; ok && previous != row.Checksum {
+				conflicts = append(conflicts, fmt.Sprintf("%s (recorded %s and %s)", row.Name, previous, row.Checksum))
+			}
+			applied[row.Name] = row.Checksum
+		}
+	}
+
+	var drifted []string
+	for _, migration := range migrations {
+		checksum, ok := applied[migration.Name]
+		if !ok {
+			status.Pending++
+			status.PendingNames = append(status.PendingNames, migration.Name)
+			continue
+		}
+		if checksum != migration.Checksum {
+			drifted = append(drifted, fmt.Sprintf(
+				"%s (recorded %s, embedded %s)", migration.Name, checksum, migration.Checksum))
+			continue
+		}
+		status.Applied++
+	}
+	status.Unknown = unknown
+	status.Interrupted = interrupted
+
+	if len(unknown) > 0 {
+		return status, fmt.Errorf(
+			"unknown migration version(s) recorded in %s: %s (not part of the embedded migration set; refusing to continue)",
+			ledgerTable, strings.Join(unknown, ", "))
+	}
+	if len(interrupted) > 0 {
+		return status, fmt.Errorf(
+			"unfinished migration(s) in %s: %s (finished_at and rolled_back_at are both NULL; resolve manually before migrating)",
+			ledgerTable, strings.Join(interrupted, ", "))
+	}
+	if len(conflicts) > 0 {
+		return status, fmt.Errorf(
+			"conflicting applied migration rows for %s; refusing to continue on a database whose migration history is ambiguous",
+			strings.Join(conflicts, "; "))
+	}
+	if len(drifted) > 0 {
+		return status, fmt.Errorf(
+			"migration checksum mismatch for %s; refusing to continue on a database whose applied migration history differs from the embedded files",
+			strings.Join(drifted, "; "))
+	}
+	return status, nil
 }
 
 // LoadMigrations returns the embedded migrations in filename order (which is
@@ -171,13 +324,11 @@ func DatabasePath(databaseURL string) (string, error) {
 	return path, nil
 }
 
-// OpenDatabase resolves the migration CLI's path before opening SQLite.
+// OpenDatabase resolves the configured URL and opens the matching engine.
+// SQLite accepts the historical plain path and file: URL forms unchanged.
 func OpenDatabase(databaseURL string) (*sql.DB, error) {
-	path, err := DatabasePath(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	return OpenSQLite(path)
+	handle, _, err := OpenDatabaseWithEngine(databaseURL)
+	return handle, err
 }
 
 // OpenSQLite is the shared pool configuration for the CLI and the HTTP server.
@@ -194,6 +345,7 @@ func OpenSQLite(dsn string) (*sql.DB, error) {
 	}
 	// SQLite allows a single writer.
 	db.SetMaxOpenConns(1)
+	registerEngine(db, EngineSQLite)
 	return db, nil
 }
 
@@ -217,55 +369,36 @@ func ensureMigrationsTable(ctx context.Context, handle *sql.DB) error {
 	return nil
 }
 
-// recordedChecksums returns migration_name -> checksum for rows that are not
-// rolled back, exactly as required for the applied/pending decision. A
-// rolled-back row is an audit record, not an applied migration.
-func recordedChecksums(ctx context.Context, handle *sql.DB) (map[string]string, error) {
+// loadSQLiteLedger reads every Prisma ledger row (including rolled-back audit
+// rows) so validateMigrationHistory can rejected unknown versions and
+// unfinished rows consistently across all three engines.
+func loadSQLiteLedger(ctx context.Context, handle *sql.DB) ([]recordedMigration, error) {
 	rows, err := handle.QueryContext(ctx,
-		`SELECT "migration_name", "checksum" FROM "_prisma_migrations" WHERE "rolled_back_at" IS NULL`)
+		`SELECT "migration_name", "checksum",
+		        CASE WHEN "finished_at" IS NOT NULL THEN 1 ELSE 0 END,
+		        CASE WHEN "rolled_back_at" IS NOT NULL THEN 1 ELSE 0 END
+		 FROM "_prisma_migrations"
+		 ORDER BY "started_at" ASC, "id" ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("query applied migrations: %w", err)
+		return nil, fmt.Errorf("query migration ledger: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	recorded := make(map[string]string)
+	var ledger []recordedMigration
 	for rows.Next() {
-		var name, checksum string
-		if err := rows.Scan(&name, &checksum); err != nil {
-			return nil, fmt.Errorf("scan applied migration: %w", err)
+		var row recordedMigration
+		var finished, rolledBack int
+		if err := rows.Scan(&row.Name, &row.Checksum, &finished, &rolledBack); err != nil {
+			return nil, fmt.Errorf("scan migration ledger: %w", err)
 		}
-		recorded[name] = checksum
+		row.Finished = finished != 0
+		row.RolledBack = rolledBack != 0
+		ledger = append(ledger, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate applied migrations: %w", err)
+		return nil, fmt.Errorf("iterate migration ledger: %w", err)
 	}
-	return recorded, nil
-}
-
-// unfinishedMigrations lists rows that were started but neither finished nor
-// rolled back (e.g. the process crashed mid-apply). Prisma treats these as a
-// failed migration; we must stop instead of silently skipping them.
-func unfinishedMigrations(ctx context.Context, handle *sql.DB) ([]string, error) {
-	rows, err := handle.QueryContext(ctx,
-		`SELECT "migration_name" FROM "_prisma_migrations"
-         WHERE "rolled_back_at" IS NULL AND "finished_at" IS NULL`)
-	if err != nil {
-		return nil, fmt.Errorf("query unfinished migrations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("scan unfinished migration: %w", err)
-		}
-		names = append(names, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate unfinished migrations: %w", err)
-	}
-	return names, nil
+	return ledger, nil
 }
 
 // sortMigrations returns a copy ordered by filename (== timestamp order). The
@@ -284,9 +417,13 @@ func sortMigrations(migrations []Migration) []Migration {
 // anything) when an applied checksum no longer matches the embedded bytes, or
 // when a migration was left unfinished.
 func InspectMigrations(ctx context.Context, handle *sql.DB) (MigrationStatus, error) {
-	migrations, err := LoadMigrations()
+	engine := EngineOf(handle)
+	migrations, err := LoadMigrationsFor(engine)
 	if err != nil {
 		return MigrationStatus{}, err
+	}
+	if engine != EngineSQLite {
+		return inspectRemoteMigrations(ctx, handle, engine, migrations)
 	}
 	return inspectMigrations(ctx, handle, migrations)
 }
@@ -294,48 +431,16 @@ func InspectMigrations(ctx context.Context, handle *sql.DB) (MigrationStatus, er
 // inspectMigrations is InspectMigrations with an explicit migration list so
 // tests can inject failure/rollback scenarios without touching real files.
 func inspectMigrations(ctx context.Context, handle *sql.DB, migrations []Migration) (MigrationStatus, error) {
-	var status MigrationStatus
 	migrations = sortMigrations(migrations)
 
 	if err := ensureMigrationsTable(ctx, handle); err != nil {
-		return status, err
+		return MigrationStatus{}, err
 	}
-	recorded, err := recordedChecksums(ctx, handle)
+	ledger, err := loadSQLiteLedger(ctx, handle)
 	if err != nil {
-		return status, err
+		return MigrationStatus{}, err
 	}
-
-	unfinished, err := unfinishedMigrations(ctx, handle)
-	if err != nil {
-		return status, err
-	}
-	if len(unfinished) > 0 {
-		return status, fmt.Errorf(
-			"unfinished migration(s) in %s: %s (finished_at and rolled_back_at are both NULL; resolve manually before migrating)",
-			migrationsTable, strings.Join(unfinished, ", "))
-	}
-
-	var drifted []string
-	for _, migration := range migrations {
-		checksum, ok := recorded[migration.Name]
-		if !ok {
-			status.Pending++
-			status.PendingNames = append(status.PendingNames, migration.Name)
-			continue
-		}
-		if checksum != migration.Checksum {
-			drifted = append(drifted, fmt.Sprintf(
-				"%s (recorded %s, embedded %s)", migration.Name, checksum, migration.Checksum))
-			continue
-		}
-		status.Applied++
-	}
-	if len(drifted) > 0 {
-		return status, fmt.Errorf(
-			"migration checksum mismatch for %s; refusing to continue on a database whose applied migration history differs from the embedded files",
-			strings.Join(drifted, "; "))
-	}
-	return status, nil
+	return validateMigrationHistory(migrations, ledger, migrationsTable)
 }
 
 // applyMigration records and executes exactly one migration.
@@ -372,7 +477,9 @@ func applyMigration(ctx context.Context, handle *sql.DB, migration Migration) er
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		restoreErr := restoreForeignKeys(ctx, conn)
-		if recordErr := recordFailedMigration(ctx, conn, id, err); recordErr != nil {
+		// No transaction was opened, so no migration SQL ran: marking the row
+		// rolled back is truthful even in a partial-DDL engine.
+		if recordErr := recordFailedMigration(ctx, conn, id, sanitizeMigrationError(err)); recordErr != nil {
 			return fmt.Errorf("begin transaction for migration %s: %w; additionally failed to record the failure: %v",
 				migration.Name, err, recordErr)
 		}
@@ -380,32 +487,35 @@ func applyMigration(ctx context.Context, handle *sql.DB, migration Migration) er
 	}
 
 	if _, err := tx.ExecContext(ctx, migration.SQL); err != nil {
-		return failMigration(ctx, conn, tx, id, migration,
+		return failSQLiteMigration(ctx, conn, tx, id, migration,
 			fmt.Errorf("execute migration %s: %w", migration.Name, err))
 	}
+	// Deterministic test observation point after the migration SQL has executed
+	// in the open transaction and before commit. No-op in production.
+	notifyMigrationTestHook("sqlite_after_sql", string(EngineSQLite), migration.Name, 0, 0)
 
 	// Guard against a migration that commits dangling references. This is a
 	// read-only pragma that scans the whole database, so it works with
 	// foreign_keys temporarily OFF. Violations roll the transaction back.
 	if err := checkForeignKeysTx(ctx, tx); err != nil {
-		return failMigration(ctx, conn, tx, id, migration, err)
+		return failSQLiteMigration(ctx, conn, tx, id, migration, err)
+	}
+
+	// Finish bookkeeping inside the same transaction so schema and ledger
+	// commit atomically: a crash or commit error can never leave applied DDL
+	// with finished_at NULL (or a finished row without its schema).
+	finishedAt := time.Now().UnixMilli()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE "_prisma_migrations" SET "finished_at" = ?, "applied_steps_count" = 1
+		 WHERE "id" = ? AND "finished_at" IS NULL AND "rolled_back_at" IS NULL`,
+		finishedAt, id,
+	); err != nil {
+		return failSQLiteMigration(ctx, conn, tx, id, migration,
+			fmt.Errorf("record finish of migration %s: %w", migration.Name, err))
 	}
 
 	if err := tx.Commit(); err != nil {
-		return failMigration(ctx, conn, nil, id, migration,
-			fmt.Errorf("commit migration %s: %w", migration.Name, err))
-	}
-
-	finishedAt := time.Now().UnixMilli()
-	if _, err := conn.ExecContext(ctx,
-		`UPDATE "_prisma_migrations" SET "finished_at" = ?, "applied_steps_count" = 1 WHERE "id" = ?`,
-		finishedAt, id,
-	); err != nil {
-		// The schema change is already committed; this is the one window where
-		// bookkeeping can lag behind. Report it loudly: the row is left with
-		// finished_at NULL so the next run refuses to proceed.
-		restoreErr := restoreForeignKeys(ctx, conn)
-		return combineRestoreErr(fmt.Errorf("migration %s applied but recording finished_at failed: %w", migration.Name, err), restoreErr, migration.Name)
+		return handleSQLiteCommitFailure(ctx, conn, id, migration, err)
 	}
 
 	if restoreErr := restoreForeignKeys(ctx, conn); restoreErr != nil {
@@ -414,11 +524,15 @@ func applyMigration(ctx context.Context, handle *sql.DB, migration Migration) er
 	return nil
 }
 
-// failMigration rolls back the migration transaction (when one is still open),
-// writes rolled_back_at + logs while leaving finished_at NULL, and restores
-// FK enforcement. Every step is attempted even if an earlier one fails, and the
-// combined error names all of them.
-func failMigration(ctx context.Context, conn *sql.Conn, tx *sql.Tx, id string, migration Migration, cause error) error {
+// failSQLiteMigration rolls back the migration transaction (when one is still
+// open) and records the failure truthfully on the started row. A confirmed
+// rollback writes rolled_back_at + sanitized logs; a failed rollback leaves
+// rolled_back_at NULL and records only logs so --check/--apply keep rejecting
+// until an operator resolves it. FK enforcement is restored in every path.
+func failSQLiteMigration(ctx context.Context, conn *sql.Conn, tx *sql.Tx, id string, migration Migration, cause error) error {
+	bookkeepingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
 	rollbackErr := error(nil)
 	if tx != nil {
 		rollbackErr = tx.Rollback()
@@ -426,17 +540,33 @@ func failMigration(ctx context.Context, conn *sql.Conn, tx *sql.Tx, id string, m
 			rollbackErr = nil
 		}
 	}
+	rolledBack := rollbackErr == nil
+	safeCause := sanitizeMigrationError(cause)
 
-	recordErr := recordFailedMigration(ctx, conn, id, cause)
-	restoreErr := restoreForeignKeys(ctx, conn)
+	var recordErr error
+	if rolledBack {
+		recordErr = recordFailedMigration(bookkeepingCtx, conn, id, safeCause)
+	} else {
+		recordErr = recordMigrationLogs(bookkeepingCtx, conn, id, fmt.Sprintf(
+			"migration %s failed and rollback failed; transaction outcome unknown (not marked rolled back): %s; rollback error: %s",
+			migration.Name, safeCause, sanitizeMigrationError(rollbackErr)))
+	}
+	restoreErr := restoreForeignKeys(bookkeepingCtx, conn)
 
 	var errs []string
-	errs = append(errs, fmt.Sprintf("migration %s failed and was rolled back: %v", migration.Name, cause))
-	if rollbackErr != nil {
-		errs = append(errs, fmt.Sprintf("rollback failed: %v", rollbackErr))
+	if rolledBack {
+		errs = append(errs, fmt.Sprintf("migration %s failed and was rolled back: %s", migration.Name, safeCause))
+	} else {
+		errs = append(errs, fmt.Sprintf(
+			"migration %s failed and rollback failed; transaction outcome unknown (not marked rolled back): %s; rollback error: %s",
+			migration.Name, safeCause, sanitizeMigrationError(rollbackErr)))
 	}
 	if recordErr != nil {
-		errs = append(errs, fmt.Sprintf("recording rolled_back_at/logs failed: %v", recordErr))
+		if rolledBack {
+			errs = append(errs, fmt.Sprintf("recording rolled_back_at/logs failed: %v", recordErr))
+		} else {
+			errs = append(errs, fmt.Sprintf("recording failure logs failed: %v", recordErr))
+		}
 	}
 	if restoreErr != nil {
 		errs = append(errs, restoreErr.Error())
@@ -444,17 +574,78 @@ func failMigration(ctx context.Context, conn *sql.Conn, tx *sql.Tx, id string, m
 	return errors.New(strings.Join(errs, "; "))
 }
 
+// handleSQLiteCommitFailure classifies a Commit error without claiming a
+// rollback that did not happen. Because finished_at is updated in the same
+// transaction, a committed transaction always has finished_at set and an
+// uncommitted one never does; when the ledger can be read we use that to
+// distinguish "commit actually succeeded" from "transaction rolled back".
+func handleSQLiteCommitFailure(ctx context.Context, conn *sql.Conn, id string, migration Migration, commitErr error) error {
+	bookkeepingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	safeCause := sanitizeMigrationError(commitErr)
+
+	var finished sql.NullInt64
+	queryErr := conn.QueryRowContext(bookkeepingCtx,
+		`SELECT "finished_at" FROM "_prisma_migrations" WHERE "id" = ?`, id).Scan(&finished)
+	restoreErr := restoreForeignKeys(bookkeepingCtx, conn)
+
+	if queryErr == nil && finished.Valid {
+		// The transaction (schema + finished_at) is confirmed committed.
+		if restoreErr != nil {
+			return fmt.Errorf("migration %s committed and is recorded, but restoring PRAGMA foreign_keys=ON failed: %w", migration.Name, restoreErr)
+		}
+		return nil
+	}
+	if queryErr != nil {
+		_ = recordMigrationLogs(bookkeepingCtx, conn, id, fmt.Sprintf(
+			"migration %s commit state unknown; ledger row left unfinished: %s", migration.Name, safeCause))
+		msg := fmt.Sprintf("migration %s commit state unknown; ledger row left unfinished and requires manual verification: %s", migration.Name, safeCause)
+		if restoreErr != nil {
+			msg += "; " + restoreErr.Error()
+		}
+		return errors.New(msg)
+	}
+
+	// finished_at is NULL, so the transaction did not commit: the schema
+	// changes were rolled back with it. Record the rolled-back audit row.
+	recordErr := recordFailedMigration(bookkeepingCtx, conn, id, fmt.Sprintf("commit migration %s: %s", migration.Name, safeCause))
+	msg := fmt.Sprintf("migration %s failed and was rolled back (commit error: %s)", migration.Name, safeCause)
+	if recordErr != nil {
+		msg += fmt.Sprintf("; recording rolled_back_at/logs failed: %v", recordErr)
+	}
+	if restoreErr != nil {
+		msg += "; " + restoreErr.Error()
+	}
+	return errors.New(msg)
+}
+
+// recordMigrationLogs records sanitized diagnostic text without claiming a
+// rollback; the row remains unfinished so the next run refuses to continue.
+func recordMigrationLogs(ctx context.Context, conn *sql.Conn, id, logs string) error {
+	_, err := conn.ExecContext(ctx,
+		`UPDATE "_prisma_migrations" SET "logs" = ? WHERE "id" = ? AND "finished_at" IS NULL AND "rolled_back_at" IS NULL`,
+		logs, id)
+	if err != nil {
+		return fmt.Errorf("record migration failure logs: %w", err)
+	}
+	return nil
+}
+
 // recordFailedMigration marks the started row as rolled back with the error
 // text. finished_at is deliberately not touched: it must stay NULL for a
 // migration that never completed.
-func recordFailedMigration(ctx context.Context, conn *sql.Conn, id string, cause error) error {
+func recordFailedMigration(ctx context.Context, conn *sql.Conn, id, cause string) error {
 	rolledBackAt := time.Now().UnixMilli()
-	_, err := conn.ExecContext(ctx,
-		`UPDATE "_prisma_migrations" SET "rolled_back_at" = ?, "logs" = ? WHERE "id" = ? AND "finished_at" IS NULL`,
-		rolledBackAt, cause.Error(), id,
+	result, err := conn.ExecContext(ctx,
+		`UPDATE "_prisma_migrations" SET "rolled_back_at" = ?, "logs" = ?
+		 WHERE "id" = ? AND "finished_at" IS NULL AND "rolled_back_at" IS NULL`,
+		rolledBackAt, cause, id,
 	)
 	if err != nil {
 		return fmt.Errorf("record rolled_back_at/logs: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err == nil && affected != 1 {
+		return fmt.Errorf("record rolled_back_at/logs: updated %d rows, want 1", affected)
 	}
 	return nil
 }
@@ -509,9 +700,13 @@ func checkForeignKeysTx(ctx context.Context, tx *sql.Tx) error {
 // skipping migrations already recorded in `_prisma_migrations`. Applied
 // checksums are validated first; a mismatch aborts before anything is applied.
 func ApplyMigrations(ctx context.Context, handle *sql.DB) (MigrationStatus, error) {
-	migrations, err := LoadMigrations()
+	engine := EngineOf(handle)
+	migrations, err := LoadMigrationsFor(engine)
 	if err != nil {
 		return MigrationStatus{}, err
+	}
+	if engine != EngineSQLite {
+		return applyRemoteMigrations(ctx, handle, engine, migrations)
 	}
 	return applyMigrations(ctx, handle, migrations)
 }
@@ -521,6 +716,12 @@ func ApplyMigrations(ctx context.Context, handle *sql.DB) (MigrationStatus, erro
 // files.
 func applyMigrations(ctx context.Context, handle *sql.DB, migrations []Migration) (MigrationStatus, error) {
 	migrations = sortMigrations(migrations)
+	unlock, err := lockSQLiteMigrationDatabase(ctx, handle)
+	if err != nil {
+		return MigrationStatus{}, err
+	}
+	defer func() { _ = unlock() }()
+
 	status, err := inspectMigrations(ctx, handle, migrations)
 	if err != nil {
 		return status, err

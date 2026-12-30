@@ -9,7 +9,7 @@
 ## 验证
 
 - [ ] 已通过 `pnpm run verify`（类型检查 + 构建 + 单元测试 + 端到端）
-- [ ] 涉及部署的改动已验证 `docker build -f deploy/Dockerfile .`
+- [ ] 涉及部署的改动已验证 `docker build -f deploy/Dockerfile.go .`
 - [ ] 已更新相关文档（接口定义 / API / 部署，如适用）
 
 ## 检查

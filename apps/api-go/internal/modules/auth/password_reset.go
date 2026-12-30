@@ -97,7 +97,7 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, input ConfirmResetIn
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := db.New(tx)
+	q := db.TxQueries(s.db, tx)
 	claimed, err := q.MarkEmailCodeUsed(ctx, db.MarkEmailCodeUsedParams{ID: row.ID, NowMs: s.nowMillis()})
 	if err != nil {
 		return err

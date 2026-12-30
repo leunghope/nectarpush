@@ -1,21 +1,26 @@
 import { defineConfig, devices } from '@playwright/test';
 import { ROOT_STATE } from './e2e/helpers';
 
+const evidence = process.env.NP_EVIDENCE === '1';
+
 /**
  * E2E runs against a production build served by the real API on a throwaway
- * SQLite database (see ./e2e/global-setup.ts). That way the same run also
- * proves the backend's static hosting + SPA fallback behaviour.
+ * SQLite database or an explicitly confirmed disposable MySQL/PostgreSQL
+ * database (see ./e2e/global-setup.ts). That way the same run also proves the
+ * backend's static hosting + SPA fallback behaviour.
  */
 export default defineConfig({
   testDir: './e2e',
-  outputDir: process.env.NP_EVIDENCE === '1' ? '.playwright/evidence' : 'test-results',
+  outputDir: evidence ? '.playwright/evidence' : 'test-results',
   fullyParallel: false,
   workers: 1,
   retries: 0,
   timeout: 45_000,
   expect: { timeout: 10_000 },
   globalSetup: './e2e/global-setup.ts',
-  reporter: [['list']],
+  reporter: evidence
+    ? [['list'], ['json', { outputFile: '.playwright/evidence/results.json' }]]
+    : [['list']],
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:3100',
     trace: 'retain-on-failure',

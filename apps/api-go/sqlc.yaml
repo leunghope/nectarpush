@@ -21,3 +21,19 @@ sql:
             go_type:
               import: "database/sql"
               type: "NullInt64"
+  - engine: "mysql"
+    schema: "internal/db/migrations_mysql"
+    queries: "internal/db/queries_mysql"
+    gen:
+      go:
+        package: "mysql"
+        out: "internal/db/mysql"
+        emit_interface: false
+  - engine: "postgresql"
+    schema: "internal/db/migrations_postgres"
+    queries: "internal/db/queries_postgres"
+    gen:
+      go:
+        package: "postgres"
+        out: "internal/db/postgres"
+        emit_interface: false

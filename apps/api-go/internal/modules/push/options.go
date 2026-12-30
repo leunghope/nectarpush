@@ -29,7 +29,7 @@ type Options struct {
 // LoadOptions reads the whole Option table and merges it over public.Defaults.
 // The whole table is read because push needs MessagePersistenceEnabled plus the
 // four SMTP keys and ListOptions is a single cheap query (one SELECT).
-func LoadOptions(ctx context.Context, q *db.Queries) (Options, error) {
+func LoadOptions(ctx context.Context, q db.Querier) (Options, error) {
 	values := make(map[string]string, len(public.Defaults))
 	for key, value := range public.Defaults {
 		values[key] = value

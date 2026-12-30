@@ -122,7 +122,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider Provider, code, redir
 	if err != nil {
 		return nil, err
 	}
-	queries := db.New(s.database)
+	queries := db.ForDB(s.database)
 	binding, err := queries.GetOAuthBindingByProviderAndOauthID(ctx, db.GetOAuthBindingByProviderAndOauthIDParams{
 		Provider: provider.ID,
 		OauthID:  who.oauthID,
@@ -187,7 +187,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider Provider, code, redir
 // createUserWithBinding runs the Node $transaction: the account and its
 // binding are created atomically so a lost unique race never leaves an orphan
 // user behind.
-func (s *Service) createUserWithBinding(ctx context.Context, queries *db.Queries, provider Provider, who identity, now int64) (*db.User, error) {
+func (s *Service) createUserWithBinding(ctx context.Context, queries db.Querier, provider Provider, who identity, now int64) (*db.User, error) {
 	base := usernameBase(provider.ID + "_" + who.oauthID)
 	username := base
 	for attempt := 0; ; attempt++ {
@@ -215,7 +215,7 @@ func (s *Service) createUserWithBinding(ctx context.Context, queries *db.Queries
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	txQueries := queries.WithTx(tx)
+	txQueries := db.TxQueries(s.database, tx)
 	created, err := txQueries.CreateUser(ctx, db.CreateUserParams{
 		Username:               username,
 		DisplayName:            username,
@@ -267,7 +267,7 @@ func (s *Service) OAuthBind(ctx context.Context, userID int64, provider Provider
 	if err != nil {
 		return nil, err
 	}
-	queries := db.New(s.database)
+	queries := db.ForDB(s.database)
 	target, err := queries.GetActiveUserByID(ctx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, NewError(CodeUserNotFound, msgUserNotFound)
@@ -313,7 +313,7 @@ func (s *Service) OAuthBind(ctx context.Context, userID int64, provider Provider
 
 // ensureEmailChannel mirrors ChannelsService.ensureEmailChannel for the
 // auto-provisioned account: create the email channel, or sync its account_id.
-func ensureEmailChannel(ctx context.Context, queries *db.Queries, ownerID int64, email string, now int64) error {
+func ensureEmailChannel(ctx context.Context, queries db.Querier, ownerID int64, email string, now int64) error {
 	channel, err := queries.GetChannelByOwnerAndType(ctx, db.GetChannelByOwnerAndTypeParams{
 		OwnerID: ownerID,
 		Type:    "email",

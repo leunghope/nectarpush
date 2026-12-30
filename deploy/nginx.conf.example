@@ -4,11 +4,11 @@
 #   PUBLIC_BASE_URL=https://push.example.com   绝对链接的唯一来源：OAuth 回调、
 #                                              密码重置链接、webhook 触发器地址
 #   TRUST_PROXY=true                           才允许 Fastify 采信 X-Forwarded-For
-#                                              （apps/api/src/main.ts:55），否则 req.ip
+#                                              （apps/api-go/cmd/np/main.go），否则 req.ip
 #                                              永远是代理地址，所有人共用一个限流桶
 #   COOKIE_SECURE=true                         显式置 Secure；留空时由
 #                                              PUBLIC_BASE_URL 是否以 https:// 开头推导
-#                                              （apps/api/src/common/cookies.ts:10-14）
+#                                              （apps/api-go/internal/http/）
 #
 # 证书放在 /etc/letsencrypt/live/<域名>/ 只是示例路径，换成自己的即可。
 # 改完先 `nginx -t` 再 reload。
@@ -48,11 +48,11 @@ server {
     # max-age 内拒绝任何 http:// 回退，证书出问题会把用户锁在门外。
     # add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    # 与 apps/api/src/main.ts:58 的 bodyLimit（1 MB）对齐：代理层先于应用拒绝
+    # 与 apps/api-go/internal/http/ 的 bodyLimit（1 MB）对齐：代理层先于应用拒绝
     # 超大请求，应用就不会收到被截断的 JSON。两处必须同步修改。
     client_max_body_size 1m;
 
-    # SSE：GET /api/events（apps/api/src/realtime/sse-hub.ts:5，25 秒一次心跳）。
+    # SSE：GET /api/events（apps/api-go/internal/http/sse.go，25 秒一次心跳）。
     # 单列一个 location 是因为这里必须关缓冲：默认 proxy_buffering on 会把
     # 心跳攒在 nginx 里，客户端看到的是"连接一直开着但没有任何数据"，
     # 30 秒超时后心跳才随连接关闭一次性吐出——那就不叫 SSE 了。

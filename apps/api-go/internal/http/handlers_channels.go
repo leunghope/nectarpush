@@ -225,7 +225,7 @@ func (s *Server) RotateChannelToken(ctx context.Context, request api.RotateChann
 // cannot import back without an import cycle.
 func (s *Server) channelsService() *channelmod.Service {
 	return channelmod.New(s.deps.DB, channelmod.Config{
-		Registry:      push.DefaultRegistry(db.New(s.deps.DB)),
+		Registry:      push.DefaultRegistry(db.ForDB(s.deps.DB)),
 		Decrypt:       Decrypt,
 		Encrypt:       Encrypt,
 		PublicBaseURL: s.cfg.PublicBaseURL,

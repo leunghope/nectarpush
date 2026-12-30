@@ -20,14 +20,14 @@ import (
 // senders yet; when it does, this type can move without changing the delivery
 // core, which only ever sees channels.Adapter.
 type EmailAdapter struct {
-	queries *db.Queries
+	queries db.Querier
 }
 
 // NewEmailAdapter returns the email sender. It keeps the query handle instead of
 // a cached SMTP snapshot because OptionsService.applySmtp() runs on every
 // options write, so Node always sends with the current configuration; loading
 // the four SMTP keys per send reproduces that without an invalidation hook.
-func NewEmailAdapter(queries *db.Queries) *EmailAdapter {
+func NewEmailAdapter(queries db.Querier) *EmailAdapter {
 	return &EmailAdapter{queries: queries}
 }
 

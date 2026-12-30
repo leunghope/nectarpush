@@ -11,6 +11,25 @@ import (
 	"strings"
 )
 
+const channelReferences = `-- name: ChannelReferences :one
+SELECT
+  (SELECT COUNT(*) FROM "User" WHERE "User"."id" = ?1 AND "User"."defaultChannel" = ?2)
+  + (SELECT COUNT(*) FROM "Webhook" WHERE "Webhook"."ownerId" = ?1 AND "Webhook"."targetChannel" = ?3)
+`
+
+type ChannelReferencesParams struct {
+	OwnerID     int64
+	DefaultName sql.NullString
+	TargetName  string
+}
+
+func (q *Queries) ChannelReferences(ctx context.Context, arg ChannelReferencesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, channelReferences, arg.OwnerID, arg.DefaultName, arg.TargetName)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createChannel = `-- name: CreateChannel :one
 INSERT INTO "Channel" (
   "ownerId", "name", "type", "description", "enabled", "config", "accessToken", "createdAt"
@@ -284,6 +303,38 @@ func (q *Queries) ListChannelsByOwner(ctx context.Context, arg ListChannelsByOwn
 		return nil, err
 	}
 	return items, nil
+}
+
+const renameUserDefaultChannel = `-- name: RenameUserDefaultChannel :exec
+UPDATE "User" SET "defaultChannel" = ?1
+WHERE "id" = ?2 AND "defaultChannel" = ?3
+`
+
+type RenameUserDefaultChannelParams struct {
+	NewName sql.NullString
+	OwnerID int64
+	OldName sql.NullString
+}
+
+func (q *Queries) RenameUserDefaultChannel(ctx context.Context, arg RenameUserDefaultChannelParams) error {
+	_, err := q.db.ExecContext(ctx, renameUserDefaultChannel, arg.NewName, arg.OwnerID, arg.OldName)
+	return err
+}
+
+const renameWebhookTargetChannel = `-- name: RenameWebhookTargetChannel :exec
+UPDATE "Webhook" SET "targetChannel" = ?1
+WHERE "ownerId" = ?2 AND "targetChannel" = ?3
+`
+
+type RenameWebhookTargetChannelParams struct {
+	NewName string
+	OwnerID int64
+	OldName string
+}
+
+func (q *Queries) RenameWebhookTargetChannel(ctx context.Context, arg RenameWebhookTargetChannelParams) error {
+	_, err := q.db.ExecContext(ctx, renameWebhookTargetChannel, arg.NewName, arg.OwnerID, arg.OldName)
+	return err
 }
 
 const setChannelAccessToken = `-- name: SetChannelAccessToken :exec

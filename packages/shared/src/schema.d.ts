@@ -6092,9 +6092,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 存活探针。 */
+            /** @description 存活探针。响应头 `X-NectarPush-Database-Engine` 标识实际数据库引擎（`sqlite`、`mysql`、`postgres`、`none`）。 */
             200: {
                 headers: {
+                    /** @description 实际数据库引擎，仅用于诊断与隔离核验，不包含连接地址或凭据。 */
+                    "X-NectarPush-Database-Engine"?: "sqlite" | "mysql" | "postgres" | "none";
                     [name: string]: unknown;
                 };
                 content: {

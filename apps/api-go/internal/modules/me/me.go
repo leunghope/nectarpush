@@ -153,7 +153,7 @@ type Config struct {
 // Service implements the me endpoints.
 type Service struct {
 	database *sql.DB
-	q        *db.Queries
+	q        db.Querier
 	oauth    *oauth.Service
 	cfg      Config
 }
@@ -169,7 +169,7 @@ func New(database *sql.DB, cfg Config) *Service {
 	}
 	return &Service{
 		database: database,
-		q:        db.New(database),
+		q:        db.ForDB(database),
 		oauth:    oauth.New(database),
 		cfg:      cfg,
 	}

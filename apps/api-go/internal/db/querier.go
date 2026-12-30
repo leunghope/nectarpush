@@ -10,9 +10,11 @@ import (
 )
 
 type Querier interface {
+	ChannelReferences(ctx context.Context, arg ChannelReferencesParams) (int64, error)
 	// Message queries. Timestamps are Unix milliseconds stored as INTEGER.
 	// Since/until use 0 as the "not provided" sentinel; real millisecond values are > 0.
 	CountMessages(ctx context.Context, arg CountMessagesParams) (int64, error)
+	CountUnfinishedMessages(ctx context.Context) (int64, error)
 	CountUsers(ctx context.Context, arg CountUsersParams) (int64, error)
 	CreateChannel(ctx context.Context, arg CreateChannelParams) (Channel, error)
 	CreateDelivery(ctx context.Context, arg CreateDeliveryParams) (MessageDelivery, error)
@@ -73,6 +75,8 @@ type Querier interface {
 	// Webhook queries. Timestamps are Unix milliseconds stored as INTEGER.
 	ListWebhooksByOwner(ctx context.Context, arg ListWebhooksByOwnerParams) ([]Webhook, error)
 	MarkEmailCodeUsed(ctx context.Context, arg MarkEmailCodeUsedParams) (int64, error)
+	RenameUserDefaultChannel(ctx context.Context, arg RenameUserDefaultChannelParams) error
+	RenameWebhookTargetChannel(ctx context.Context, arg RenameWebhookTargetChannelParams) error
 	ResetDeliveryPending(ctx context.Context, id int64) (int64, error)
 	RestoreUser(ctx context.Context, arg RestoreUserParams) error
 	SetChannelAccessToken(ctx context.Context, arg SetChannelAccessTokenParams) error

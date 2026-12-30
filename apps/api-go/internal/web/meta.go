@@ -37,3 +37,32 @@ func Lookup(name string) (Meta, bool) {
 // Recorded reports how many files the generated table describes. A binary built
 // without `make web` records zero and claims no validators.
 func Recorded() int { return len(embeddedMeta) }
+
+// BuildInfo records the provenance of the embedded frontend written by
+// internal/web/genmeta. The zero value means the binary was built without
+// `make web` and claims no embedded build provenance.
+type BuildInfo struct {
+	// WebDigest is the SHA-256 over the sorted payload file list (path, size,
+	// content hash) actually copied into internal/web/dist.
+	WebDigest string
+	// Files is the number of non-placeholder files in the embedded payload.
+	Files int
+	// BuildID is the unique identifier written by `pnpm --filter web build`.
+	BuildID string
+	// Round is the optional build round label supplied via NP_BUILD_ROUND.
+	Round string
+	// StartedAtMS and FinishedAtMS are the Web build window from the manifest.
+	StartedAtMS  int64
+	FinishedAtMS int64
+	// EmbeddedAtMS is when genmeta copied/recorded the payload.
+	EmbeddedAtMS int64
+	// ManifestDigest is the digest recorded in .np-build-manifest.json.
+	ManifestDigest string
+}
+
+// embeddedBuildInfo is populated by the generated embedmeta_gen.go.
+var embeddedBuildInfo BuildInfo
+
+// Build returns the recorded embedded frontend provenance, or the zero value
+// for a binary built without `make web`.
+func Build() BuildInfo { return embeddedBuildInfo }

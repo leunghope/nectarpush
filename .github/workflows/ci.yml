@@ -5,143 +5,707 @@ on:
     branches: [main, 'ci/go-candidate-*']
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  SQLC_VERSION: v1.31.1
+  OAPI_CODEGEN_VERSION: v2.9.0
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOTOOLCHAIN: auto
+
 jobs:
-  verify:
-    name: Checks (typecheck + build + tests + e2e)
+  tools:
+    name: Pinned Go tools (sqlc/oapi-codegen/golangci-lint)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache: false
+      - name: Install pinned Go tools with go install
+        env:
+          GOBIN: ${{ runner.temp }}/np-tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$GOBIN"
+          go install "github.com/sqlc-dev/sqlc/cmd/sqlc@${SQLC_VERSION}"
+          go install "github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@${OAPI_CODEGEN_VERSION}"
+          go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          "$GOBIN/sqlc" version
+          "$GOBIN/oapi-codegen" -version
+          "$GOBIN/golangci-lint" version
+      - name: Upload pinned Go tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-tools
+          path: ${{ runner.temp }}/np-tools/*
+          if-no-files-found: error
+          retention-days: 1
 
+  verify:
+    name: Unified verification (default, clean rebuilds + SQLite E2E)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: tools
+    steps:
+      - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Playwright browsers
-        run: pnpm --filter web exec playwright install --with-deps chromium
-
-      - name: Run checks
-        run: bash scripts/verify.sh
-
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.x'
+          go-version-file: apps/api-go/go.mod
           cache-dependency-path: apps/api-go/go.sum
-
-      - name: Check Node and Go interoperability
-        env:
-          NP_FULL_VERIFY: '1'
-          WEB_DIST: ${{ github.workspace }}/apps/web/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-tools
+          path: ${{ runner.temp }}/np-tools
+      - name: Put pinned Go tools on PATH
         run: |
-          make -C apps/api-go web
-          go -C apps/api-go vet -tags=nodeinterop ./...
-          go -C apps/api-go test -tags=nodeinterop -count=1 ./internal/db ./internal/http
-
-      - name: Check for unexpected workspace changes
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/np-tools/sqlc" "$RUNNER_TEMP/np-tools/oapi-codegen" "$RUNNER_TEMP/np-tools/golangci-lint"
+          printf '%s\n' "$RUNNER_TEMP/np-tools" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/np-tools/sqlc" version
+          "$RUNNER_TEMP/np-tools/oapi-codegen" -version
+          "$RUNNER_TEMP/np-tools/golangci-lint" version
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Unified verification gate (bash scripts/verify.sh)
+        env:
+          NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-evidence
+        run: bash scripts/verify.sh
+      - name: Upload verification evidence
         if: always()
-        run: printf '[]' | node scripts/verify-worktree.mjs after
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-evidence
+          path: ${{ runner.temp }}/np-verify-evidence
+          if-no-files-found: ignore
+          retention-days: 7
 
-  docker:
-    name: Node rollback image and Compose compatibility
+  verify-go-compat:
+    name: Go compatibility gate (${{ matrix.flag }})
     runs-on: ubuntu-latest
+    timeout-minutes: 50
+    needs: tools
+    strategy:
+      fail-fast: false
+      matrix:
+        flag: ['--go', '--go-only']
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-tools
+          path: ${{ runner.temp }}/np-tools
+      - name: Put pinned Go tools on PATH
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/np-tools/sqlc" "$RUNNER_TEMP/np-tools/oapi-codegen" "$RUNNER_TEMP/np-tools/golangci-lint"
+          printf '%s\n' "$RUNNER_TEMP/np-tools" >> "$GITHUB_PATH"
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Compatibility verification (${{ matrix.flag }} --no-e2e)
+        env:
+          NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-go-compat-${{ strategy.job-index }}
+        run: bash scripts/verify.sh ${{ matrix.flag }} --no-e2e
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-go-compat-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/np-verify-go-compat-${{ strategy.job-index }}
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Compare Compose runtime settings
+  static:
+    name: Explicit matrix, parity, restore/docs and publish static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: tools
+    steps:
+      - uses: actions/checkout@v4
+      - name: Snapshot clean worktree baseline
+        run: node scripts/verify-worktree.mjs before > "$RUNNER_TEMP/worktree.before.json"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-tools
+          path: ${{ runner.temp }}/np-tools
+      - name: Put pinned Go tools on PATH
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/np-tools/sqlc" "$RUNNER_TEMP/np-tools/oapi-codegen" "$RUNNER_TEMP/np-tools/golangci-lint"
+          printf '%s\n' "$RUNNER_TEMP/np-tools" >> "$GITHUB_PATH"
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Shared type generation check
+        run: pnpm --filter @nectarpush/shared gen:check
+      - name: Web typecheck, unit tests and clean build
+        run: |
+          set -euo pipefail
+          pnpm --filter web typecheck
+          pnpm --filter web test
+          pnpm --filter web build
+      - name: Go gen-check, build, vet, test and lint
+        run: |
+          set -euo pipefail
+          make -C apps/api-go gen-check
+          make -C apps/api-go build
+          make -C apps/api-go vet
+          make -C apps/api-go test
+          make -C apps/api-go lint
+      - name: Root unit tests (pnpm test)
+        run: pnpm test
+      - name: Ensure SQLite CLI for parity replay
+        run: |
+          set -euo pipefail
+          if ! command -v sqlite3 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+          command -v sqlite3
+      - name: Independent HTTP parity replay (20 groups / 406 cases)
+        run: bash scripts/go-parity-all.sh --replay
+      - name: Python restore tests (direct script entry)
+        run: python3 -B deploy/test_restore.py
+      - name: Documentation contract gates (public contract always; internal docs scope in full checkout)
+        run: python3 -B deploy/check_docs_gate.py
+      - name: Shell script syntax checks (each script separately)
+        run: |
+          set -euo pipefail
+          git ls-files '*.sh' | while IFS= read -r script; do
+            bash -n "$script"
+            first_line="$(head -n 1 "$script")"
+            case "$first_line" in
+              *'/sh'*) sh -n "$script" ;;
+            esac
+          done
+      - name: Publish and workflow static contract checks
+        run: python3 -B deploy/check_ci_public_contract.py
+      - name: Public contract negative regression tests
+        run: python3 -B deploy/test_ci_public_contract.py
+      - name: Offline public snapshot integration (actual public whitelist)
+        run: python3 -B deploy/test_public_snapshot.py
+      - name: Workflow audit (original 152 checks + CI-02 semantic checks)
+        run: python3 -B deploy/test_ci_workflow.py --audit
+      - name: Workspace cleanliness and diff checks
+        run: |
+          set -euo pipefail
+          git diff --check
+          before="$(cat "$RUNNER_TEMP/worktree.before.json")"
+          printf '%s' "$before" | node scripts/verify-worktree.mjs after
+      - name: Upload static gate log
+        if: always()
+        run: echo "static gate finished"
+
+  e2e-sqlite:
+    name: Real browser E2E (SQLite, fresh build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NP_E2E_EXPECT_ENGINE: sqlite
+      NP_E2E_PREBUILT: "0"
+      NP_E2E_EVIDENCE_FILE: ${{ github.workspace }}/e2e-sqlite.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Fresh Web+Go build and SQLite browser E2E
+        run: pnpm --filter web e2e
+      - name: Validate fresh SQLite E2E evidence
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const evidencePath = process.env.NP_E2E_EVIDENCE_FILE;
+          const expected = process.env.NP_E2E_EXPECT_ENGINE;
+          const fail = (message) => { console.error(`E2E evidence assertion failed: ${message}`); process.exit(1); };
+          if (!evidencePath) fail('NP_E2E_EVIDENCE_FILE is not set');
+          if (!expected) fail('NP_E2E_EXPECT_ENGINE is not set');
+          if (!fs.existsSync(evidencePath)) fail(`evidence file missing: ${evidencePath}`);
+          const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+          const workspaceVersion = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+          if (evidence.schema !== 1 || evidence.kind !== 'nectarpush-e2e-runtime') fail('unexpected evidence schema/kind');
+          if (evidence.status !== 'verified') fail(`status=${String(evidence.status)} error=${String(evidence.error ?? evidence.reconcileError ?? '')}`);
+          if (evidence.mode !== 'fresh') fail(`expected fresh mode, got ${String(evidence.mode)}`);
+          if (evidence.engine !== expected) fail(`engine ${String(evidence.engine)} != ${expected}`);
+          const database = evidence.database ?? {};
+          if (database.engine !== expected || database.actualEngine !== expected) fail(`database engine ${String(database.engine)}/${String(database.actualEngine)} != ${expected}`);
+          const expectedMode = expected === 'sqlite' ? 'sqlite-temp' : 'external';
+          if (database.mode !== expectedMode) fail(`database mode ${String(database.mode)} != ${expectedMode}`);
+          if (typeof database.name !== 'string' || database.name.length === 0) fail('database name missing');
+          if (expected !== 'sqlite' && !/(e2e|test)/i.test(database.name)) fail(`remote E2E database name lacks e2e/test: ${database.name}`);
+          if (expected !== 'sqlite' && (typeof database.serverVersion !== 'string' || database.serverVersion.length === 0)) fail('serverVersion missing');
+          if (typeof evidence.roundToken !== 'string' || evidence.roundToken.length === 0) fail('roundToken missing');
+          const build = evidence.build ?? {};
+          if (build.mode !== 'fresh' || typeof build.round !== 'string' || build.round.length === 0) fail('fresh build evidence missing');
+          if (!build.web || typeof build.web.digest !== 'string' || build.web.digest.length === 0) fail('web build digest missing');
+          if (!build.binary || typeof build.binary.sha256 !== 'string' || build.binary.sha256.length === 0) fail('Go binary sha256 missing');
+          const server = evidence.server ?? {};
+          if (server.version !== workspaceVersion) fail(`server version ${String(server.version)} != package version ${workspaceVersion}`);
+          if (server.healthDatabase !== 'ok') fail(`health database ${String(server.healthDatabase)}`);
+          if (server.healthEngineHeader !== expected) fail(`health engine header ${String(server.healthEngineHeader)} != ${expected}`);
+          if (server.homepageRoot !== true) fail('homepage root assertion missing');
+          if (!(typeof server.assetBytes === 'number' && server.assetBytes > 0)) fail('embedded Web asset bytes missing');
+          if (evidence.reconcileError) fail(`reconcileError=${String(evidence.reconcileError)}`);
+          const tableCounts = evidence.reconcile?.tableCounts ?? evidence.reconcile?.counts;
+          if (!tableCounts || typeof tableCounts !== 'object' || Array.isArray(tableCounts)) fail('reconcile table counts missing');
+          const rows = Object.values(tableCounts).reduce((sum, value) => {
+            if (typeof value === 'number') return sum + value;
+            if (value && typeof value === 'object' && typeof value.count === 'number') return sum + value.count;
+            return sum;
+          }, 0);
+          if (!(rows > 0)) fail('reconcile business table counts are empty');
+          console.log(`[ci-e2e] verified engine=${expected} db=${database.name} mode=${evidence.mode} version=${server.version} round=${build.round} marker=${evidence.roundToken} reconciledRows=${rows}`);
+          NODE
+      - name: Upload SQLite E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-sqlite-evidence
+          path: ${{ env.NP_E2E_EVIDENCE_FILE }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-mysql:
+    name: Real browser E2E (MySQL 8.4.2, fresh build, fresh DB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NP_E2E_EXPECT_ENGINE: mysql
+      NP_E2E_CONFIRM_TEST_DATABASE: "1"
+      NP_E2E_PREBUILT: "0"
+      NP_E2E_EVIDENCE_FILE: ${{ github.workspace }}/e2e-mysql.json
+      NP_E2E_DB_NAME: np_e2e_r${{ github.run_number }}_${{ github.run_attempt }}_mysql
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start job-local MySQL 8.4.2 container and create fresh E2E database
+        run: |
+          set -euo pipefail
+          NAME="np-ci-e2e-mysql-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          echo "NP_CI_MYSQL_CONTAINER=$NAME" >> "$GITHUB_ENV"
+          PW="$(openssl rand -hex 24)"
+          echo "::add-mask::$PW"
+          DB="${NP_E2E_DB_NAME}"
+          docker run -d --name "$NAME" -e MYSQL_ROOT_PASSWORD="$PW" -e MYSQL_ROOT_HOST=% -p 127.0.0.1:13306:3306 mysql:8.4.2 >/dev/null
+          ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec "$NAME" mysqladmin ping -h 127.0.0.1 -uroot -p"$PW" --silent >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs "$NAME" >&2
+            exit 1
+          fi
+          docker exec "$NAME" mysql -h 127.0.0.1 -uroot -p"$PW" -e "CREATE DATABASE ${DB};"
+          echo "NP_E2E_DATABASE_URL=mysql://root:${PW}@127.0.0.1:13306/${DB}?tls=false" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Fresh Web+Go build and MySQL browser E2E
+        run: pnpm --filter web e2e
+      - name: Validate fresh MySQL E2E evidence
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const evidencePath = process.env.NP_E2E_EVIDENCE_FILE;
+          const expected = process.env.NP_E2E_EXPECT_ENGINE;
+          const fail = (message) => { console.error(`E2E evidence assertion failed: ${message}`); process.exit(1); };
+          if (!evidencePath) fail('NP_E2E_EVIDENCE_FILE is not set');
+          if (!expected) fail('NP_E2E_EXPECT_ENGINE is not set');
+          if (!fs.existsSync(evidencePath)) fail(`evidence file missing: ${evidencePath}`);
+          const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+          const workspaceVersion = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+          if (evidence.schema !== 1 || evidence.kind !== 'nectarpush-e2e-runtime') fail('unexpected evidence schema/kind');
+          if (evidence.status !== 'verified') fail(`status=${String(evidence.status)} error=${String(evidence.error ?? evidence.reconcileError ?? '')}`);
+          if (evidence.mode !== 'fresh') fail(`expected fresh mode, got ${String(evidence.mode)}`);
+          if (evidence.engine !== expected) fail(`engine ${String(evidence.engine)} != ${expected}`);
+          const database = evidence.database ?? {};
+          if (database.engine !== expected || database.actualEngine !== expected) fail(`database engine ${String(database.engine)}/${String(database.actualEngine)} != ${expected}`);
+          const expectedMode = expected === 'sqlite' ? 'sqlite-temp' : 'external';
+          if (database.mode !== expectedMode) fail(`database mode ${String(database.mode)} != ${expectedMode}`);
+          if (typeof database.name !== 'string' || database.name.length === 0) fail('database name missing');
+          if (expected !== 'sqlite' && !/(e2e|test)/i.test(database.name)) fail(`remote E2E database name lacks e2e/test: ${database.name}`);
+          if (expected !== 'sqlite' && (typeof database.serverVersion !== 'string' || database.serverVersion.length === 0)) fail('serverVersion missing');
+          if (typeof evidence.roundToken !== 'string' || evidence.roundToken.length === 0) fail('roundToken missing');
+          const build = evidence.build ?? {};
+          if (build.mode !== 'fresh' || typeof build.round !== 'string' || build.round.length === 0) fail('fresh build evidence missing');
+          if (!build.web || typeof build.web.digest !== 'string' || build.web.digest.length === 0) fail('web build digest missing');
+          if (!build.binary || typeof build.binary.sha256 !== 'string' || build.binary.sha256.length === 0) fail('Go binary sha256 missing');
+          const server = evidence.server ?? {};
+          if (server.version !== workspaceVersion) fail(`server version ${String(server.version)} != package version ${workspaceVersion}`);
+          if (server.healthDatabase !== 'ok') fail(`health database ${String(server.healthDatabase)}`);
+          if (server.healthEngineHeader !== expected) fail(`health engine header ${String(server.healthEngineHeader)} != ${expected}`);
+          if (server.homepageRoot !== true) fail('homepage root assertion missing');
+          if (!(typeof server.assetBytes === 'number' && server.assetBytes > 0)) fail('embedded Web asset bytes missing');
+          if (evidence.reconcileError) fail(`reconcileError=${String(evidence.reconcileError)}`);
+          const tableCounts = evidence.reconcile?.tableCounts ?? evidence.reconcile?.counts;
+          if (!tableCounts || typeof tableCounts !== 'object' || Array.isArray(tableCounts)) fail('reconcile table counts missing');
+          const rows = Object.values(tableCounts).reduce((sum, value) => {
+            if (typeof value === 'number') return sum + value;
+            if (value && typeof value === 'object' && typeof value.count === 'number') return sum + value.count;
+            return sum;
+          }, 0);
+          if (!(rows > 0)) fail('reconcile business table counts are empty');
+          console.log(`[ci-e2e] verified engine=${expected} db=${database.name} mode=${evidence.mode} version=${server.version} round=${build.round} marker=${evidence.roundToken} reconciledRows=${rows}`);
+          NODE
+      - name: Upload MySQL E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-mysql-evidence
+          path: ${{ env.NP_E2E_EVIDENCE_FILE }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Cleanup job-local MySQL container
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "${NP_CI_MYSQL_CONTAINER:-}" ]; then
+            if docker inspect "$NP_CI_MYSQL_CONTAINER" >/dev/null 2>&1; then
+              docker rm -f "$NP_CI_MYSQL_CONTAINER" >/dev/null
+            fi
+          fi
+
+  e2e-postgres:
+    name: Real browser E2E (PostgreSQL 17.12, fresh build, fresh DB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NP_E2E_EXPECT_ENGINE: postgres
+      NP_E2E_CONFIRM_TEST_DATABASE: "1"
+      NP_E2E_PREBUILT: "0"
+      NP_E2E_EVIDENCE_FILE: ${{ github.workspace }}/e2e-postgres.json
+      NP_E2E_DB_NAME: np_e2e_r${{ github.run_number }}_${{ github.run_attempt }}_postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start job-local PostgreSQL 17.12 container and create fresh E2E database
+        run: |
+          set -euo pipefail
+          NAME="np-ci-e2e-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          echo "NP_CI_PG_CONTAINER=$NAME" >> "$GITHUB_ENV"
+          PW="$(openssl rand -hex 24)"
+          echo "::add-mask::$PW"
+          DB="${NP_E2E_DB_NAME}"
+          docker run -d --name "$NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD="$PW" -e POSTGRES_DB=postgres -p 127.0.0.1:15432:5432 postgres:17.12 >/dev/null
+          ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec "$NAME" pg_isready -U np_admin -d postgres >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs "$NAME" >&2
+            exit 1
+          fi
+          docker exec -e PGPASSWORD="$PW" "$NAME" psql -h 127.0.0.1 -U np_admin -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${DB};"
+          echo "NP_E2E_DATABASE_URL=postgres://np_admin:${PW}@127.0.0.1:15432/${DB}?sslmode=disable" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Fresh Web+Go build and PostgreSQL browser E2E
+        run: pnpm --filter web e2e
+      - name: Validate fresh PostgreSQL E2E evidence
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const evidencePath = process.env.NP_E2E_EVIDENCE_FILE;
+          const expected = process.env.NP_E2E_EXPECT_ENGINE;
+          const fail = (message) => { console.error(`E2E evidence assertion failed: ${message}`); process.exit(1); };
+          if (!evidencePath) fail('NP_E2E_EVIDENCE_FILE is not set');
+          if (!expected) fail('NP_E2E_EXPECT_ENGINE is not set');
+          if (!fs.existsSync(evidencePath)) fail(`evidence file missing: ${evidencePath}`);
+          const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+          const workspaceVersion = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+          if (evidence.schema !== 1 || evidence.kind !== 'nectarpush-e2e-runtime') fail('unexpected evidence schema/kind');
+          if (evidence.status !== 'verified') fail(`status=${String(evidence.status)} error=${String(evidence.error ?? evidence.reconcileError ?? '')}`);
+          if (evidence.mode !== 'fresh') fail(`expected fresh mode, got ${String(evidence.mode)}`);
+          if (evidence.engine !== expected) fail(`engine ${String(evidence.engine)} != ${expected}`);
+          const database = evidence.database ?? {};
+          if (database.engine !== expected || database.actualEngine !== expected) fail(`database engine ${String(database.engine)}/${String(database.actualEngine)} != ${expected}`);
+          const expectedMode = expected === 'sqlite' ? 'sqlite-temp' : 'external';
+          if (database.mode !== expectedMode) fail(`database mode ${String(database.mode)} != ${expectedMode}`);
+          if (typeof database.name !== 'string' || database.name.length === 0) fail('database name missing');
+          if (expected !== 'sqlite' && !/(e2e|test)/i.test(database.name)) fail(`remote E2E database name lacks e2e/test: ${database.name}`);
+          if (expected !== 'sqlite' && (typeof database.serverVersion !== 'string' || database.serverVersion.length === 0)) fail('serverVersion missing');
+          if (typeof evidence.roundToken !== 'string' || evidence.roundToken.length === 0) fail('roundToken missing');
+          const build = evidence.build ?? {};
+          if (build.mode !== 'fresh' || typeof build.round !== 'string' || build.round.length === 0) fail('fresh build evidence missing');
+          if (!build.web || typeof build.web.digest !== 'string' || build.web.digest.length === 0) fail('web build digest missing');
+          if (!build.binary || typeof build.binary.sha256 !== 'string' || build.binary.sha256.length === 0) fail('Go binary sha256 missing');
+          const server = evidence.server ?? {};
+          if (server.version !== workspaceVersion) fail(`server version ${String(server.version)} != package version ${workspaceVersion}`);
+          if (server.healthDatabase !== 'ok') fail(`health database ${String(server.healthDatabase)}`);
+          if (server.healthEngineHeader !== expected) fail(`health engine header ${String(server.healthEngineHeader)} != ${expected}`);
+          if (server.homepageRoot !== true) fail('homepage root assertion missing');
+          if (!(typeof server.assetBytes === 'number' && server.assetBytes > 0)) fail('embedded Web asset bytes missing');
+          if (evidence.reconcileError) fail(`reconcileError=${String(evidence.reconcileError)}`);
+          const tableCounts = evidence.reconcile?.tableCounts ?? evidence.reconcile?.counts;
+          if (!tableCounts || typeof tableCounts !== 'object' || Array.isArray(tableCounts)) fail('reconcile table counts missing');
+          const rows = Object.values(tableCounts).reduce((sum, value) => {
+            if (typeof value === 'number') return sum + value;
+            if (value && typeof value === 'object' && typeof value.count === 'number') return sum + value.count;
+            return sum;
+          }, 0);
+          if (!(rows > 0)) fail('reconcile business table counts are empty');
+          console.log(`[ci-e2e] verified engine=${expected} db=${database.name} mode=${evidence.mode} version=${server.version} round=${build.round} marker=${evidence.roundToken} reconciledRows=${rows}`);
+          NODE
+      - name: Upload PostgreSQL E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-postgres-evidence
+          path: ${{ env.NP_E2E_EVIDENCE_FILE }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Cleanup job-local PostgreSQL container
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "${NP_CI_PG_CONTAINER:-}" ]; then
+            if docker inspect "$NP_CI_PG_CONTAINER" >/dev/null 2>&1; then
+              docker rm -f "$NP_CI_PG_CONTAINER" >/dev/null
+            fi
+          fi
+
+  databases:
+    name: Real MySQL/PostgreSQL/TLS matrix (fresh databases, unified verify.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: tools
+    env:
+      NP_TLS_KEEP: "1"
+      NP_CI_DB_PREFIX: np_r${{ github.run_number }}
+      NP_VERIFY_E2E_ENGINES: sqlite,mysql,postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api-go/go.mod
+          cache-dependency-path: apps/api-go/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-tools
+          path: ${{ runner.temp }}/np-tools
+      - name: Put pinned Go tools on PATH
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/np-tools/sqlc" "$RUNNER_TEMP/np-tools/oapi-codegen" "$RUNNER_TEMP/np-tools/golangci-lint"
+          printf '%s\n' "$RUNNER_TEMP/np-tools" >> "$GITHUB_PATH"
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Start job-local MySQL 8.4.2 and PostgreSQL 17.12 containers with random credentials
+        run: |
+          set -euo pipefail
+          umask 077
+          MYSQL_NAME="np-ci-db-mysql-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PG_NAME="np-ci-db-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "NP_CI_MYSQL_CONTAINER=$MYSQL_NAME" >> "$GITHUB_ENV"
+          echo "NP_CI_PG_CONTAINER=$PG_NAME" >> "$GITHUB_ENV"
+          MYSQL_PW="$(openssl rand -hex 24)"
+          PG_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::$MYSQL_PW"
+          echo "::add-mask::$PG_PW"
+          docker run -d --name "$MYSQL_NAME" -e MYSQL_ROOT_PASSWORD="$MYSQL_PW" -e MYSQL_ROOT_HOST=% -p 127.0.0.1:13306:3306 mysql:8.4.2 >/dev/null
+          docker run -d --name "$PG_NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD="$PG_PW" -e POSTGRES_DB=postgres -p 127.0.0.1:15432:5432 postgres:17.12 >/dev/null
+          mysql_ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec "$MYSQL_NAME" mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_PW" --silent >/dev/null 2>&1; then
+              mysql_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$mysql_ready" -ne 1 ]; then
+            docker logs "$MYSQL_NAME" >&2
+            exit 1
+          fi
+          pg_ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec "$PG_NAME" pg_isready -U np_admin -d postgres >/dev/null 2>&1; then
+              pg_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$pg_ready" -ne 1 ]; then
+            docker logs "$PG_NAME" >&2
+            exit 1
+          fi
+          printf 'NP_DB_ADMIN_MYSQL_URL=%s\n' "mysql://root:${MYSQL_PW}@127.0.0.1:13306/mysql?tls=false" >> "$GITHUB_ENV"
+          printf 'NP_DB_ADMIN_POSTGRES_URL=%s\n' "postgres://np_admin:${PG_PW}@127.0.0.1:15432/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Install local MySQL 8.4.2 and PostgreSQL 17.12 distributions (micromamba) for TLS fixture
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          micromamba-version: '2.0.5-0'
+          micromamba-root-path: ${{ runner.temp }}/np-mamba-root
+          micromamba-binary-path: ${{ runner.temp }}/np-mamba-bin/micromamba
+          init-shell: none
+          post-cleanup: none
+      - name: Create local DB distributions for test-db-tls.sh
+        run: |
+          set -euo pipefail
+          MAMBA="$RUNNER_TEMP/np-mamba-bin/micromamba"
+          "$MAMBA" create -y -p "$RUNNER_TEMP/np-mysql-base" -c conda-forge mysql=8.4.2
+          "$MAMBA" create -y -p "$RUNNER_TEMP/np-pg-base" -c conda-forge postgresql=17.12
+          "$RUNNER_TEMP/np-mysql-base/bin/mysqld" --version
+          "$RUNNER_TEMP/np-pg-base/bin/postgres" --version
+      - name: Provision fresh EMPTY verification databases (integration/test/e2e only)
+        env:
+          NP_MYSQL_BIN: ${{ runner.temp }}/np-mysql-base/bin/mysql
+          NP_PG_PSQL: ${{ runner.temp }}/np-pg-base/bin/psql
+          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
+        run: |
+          set -euo pipefail
+          bash scripts/verify-db-fixture.sh --env-out "$NP_CI_DB_ENV" --e2e-rounds 3 --engines mysql,postgres --prefix "$NP_CI_DB_PREFIX"
+          chmod 600 "$NP_CI_DB_ENV"
+      - name: Provision TLS + runtime fixture and sourceable environment
+        env:
+          NP_MYSQL_BASE: ${{ runner.temp }}/np-mysql-base
+          NP_PG_BASE: ${{ runner.temp }}/np-pg-base
+          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
+          NP_DB_TLS_LOG_DIR: ${{ runner.temp }}/np-ci-db-tls
+        run: |
+          set -euo pipefail
+          bash scripts/test-db-tls.sh --runtime --env-out "$NP_CI_TLS_ENV"
+          chmod 600 "$NP_CI_TLS_ENV"
+      - name: Unified real-database gate (fresh 16-variable set, NP_VERIFY_REAL_DB=1)
+        env:
+          NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-real-db-evidence
+          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
+          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
+        run: |
+          set -euo pipefail
+          set -a
+          # shellcheck disable=SC1090
+          source "$NP_CI_DB_ENV"
+          # shellcheck disable=SC1090
+          source "$NP_CI_TLS_ENV"
+          set +a
+          for var in NP_INTEGRATION_MYSQL_URL NP_INTEGRATION_POSTGRES_URL NP_TEST_MYSQL_URL NP_TEST_POSTGRES_URL NP_RUNTIME_MYSQL_URL NP_RUNTIME_MYSQL_EMPTY_URL NP_RUNTIME_POSTGRES_URL NP_RUNTIME_POSTGRES_EMPTY_URL NP_TLS_MYSQL_GOOD_URL NP_TLS_MYSQL_BAD_CA_URL NP_TLS_MYSQL_BAD_HOST_URL NP_TLS_MYSQL_PLAIN_URL NP_TLS_POSTGRES_GOOD_URL NP_TLS_POSTGRES_BAD_CA_URL NP_TLS_POSTGRES_BAD_HOST_URL NP_TLS_POSTGRES_PLAIN_URL; do
+            if [ -z "${!var:-}" ]; then
+              echo "missing real-DB variable after fixture sourcing: $var" >&2
+              exit 1
+            fi
+          done
+          NP_REQUIRE_DB_INTEGRATION=1 NP_REQUIRE_TLS_INTEGRATION=1 NP_VERIFY_REAL_DB=1 bash scripts/verify.sh
+      - name: Upload real-database verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-real-db-evidence
+          path: ${{ runner.temp }}/np-verify-real-db-evidence
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Cleanup only this job's containers and TLS fixture instances
+        if: always()
+        env:
+          NP_CI_TLS_ROOT: ${{ runner.temp }}/np-ci-db-tls
+          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
+          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
+        run: |
+          set -euo pipefail
+          for name in "${NP_CI_MYSQL_CONTAINER:-}" "${NP_CI_PG_CONTAINER:-}"; do
+            if [ -n "$name" ] && docker inspect "$name" >/dev/null 2>&1; then
+              docker rm -f "$name" >/dev/null
+            fi
+          done
+          if [ -n "${NP_CI_TLS_ROOT:-}" ] && [ -d "$NP_CI_TLS_ROOT" ]; then
+            while IFS= read -r -d '' pidfile; do
+              if pid="$(head -n 1 "$pidfile" 2>/dev/null)"; then
+                if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qE 'np-mysql-base|np-pg-base'; then
+                  if kill -0 "$pid" 2>/dev/null; then
+                    kill "$pid"
+                  fi
+                fi
+              fi
+            done < <(find "$NP_CI_TLS_ROOT" -type f -name '*.pid' -print0)
+            rm -rf -- "$NP_CI_TLS_ROOT"
+          fi
+          rm -f "$NP_CI_DB_ENV" "$NP_CI_TLS_ENV"
+
+  deploy-docker:
+    name: Docker Compose contract checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Docker Compose is available
+        run: docker compose version
+      - name: Docker compose contract tests (Docker rendering exercised)
         run: python3 -B deploy/test_compose.py
 
-      - name: Build single-port image
-        run: docker build -f deploy/Dockerfile -t nectarpush:ci .
-
-  # The release backend must build and run without the Node backend.
-  api-go:
-    name: Go backend (build + vet + test + lint + e2e)
-    env:
-      NP_FULL_VERIFY: '1'
-      WEB_DIST: ${{ github.workspace }}/apps/web/dist
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: |
-            apps/api-go
-            apps/web
-            packages/shared
-            scripts
-            docs
-            deploy
-
-      # go.mod 的 go 指令（1.26.10）是下限；deploy/Dockerfile.go 用 golang:1.27-alpine
-      # 构建生产镜像，CI 对齐 1.27.x，避免「CI 绿、镜像构建挂」。
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.x'
-          cache-dependency-path: apps/api-go/go.sum
-
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Build Web and standalone Go binary
-        run: |
-          test ! -e apps/api
-          pnpm install --frozen-lockfile --filter web... --filter @nectarpush/shared
-          pnpm --filter web build
-          make -C apps/api-go build
-
-      - name: go build
-        working-directory: apps/api-go
-        run: go build ./...
-
-      - name: go vet
-        working-directory: apps/api-go
-        run: go vet ./...
-
-      - name: go test
-        working-directory: apps/api-go
-        run: go test -count=1 ./...
-
-      # 硬门禁：35 条既有告警已在 TD-01 清零（证据
-      # docs/qa-evidence/go-migration/tech-debt-run.txt §2）。本地
-      # `scripts/verify.sh --go` 的 lint 步同样是硬失败。
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0
-          args: --build-tags=nodeinterop
-          working-directory: apps/api-go
-
-      - name: Run Playwright against Go
-        run: |
-          pnpm --filter web exec playwright install --with-deps chromium
-          NP_API_RUNTIME=go pnpm --filter web exec playwright test
-
-      - name: Replay HTTP compatibility cases without the Node backend
-        run: |
-          test ! -e apps/api
-          bash scripts/go-parity-all.sh --replay
-
-      - name: Check restore drills without the Node backend
-        run: |
-          test ! -e apps/api
-          python3 -B deploy/test_restore.py
-
-      - name: Check for unexpected workspace changes
-        if: always()
-        run: printf '[]' | node scripts/verify-worktree.mjs after
-
-  # Validate the release Dockerfile on both native architectures without publishing.
   go-image:
-    name: Go image (${{ matrix.arch }})
-    permissions:
-      contents: read
+    name: Go image (${{ matrix.arch }}, non-root, volume)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -150,30 +714,44 @@ jobs:
             runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            apps/api-go
-            apps/web
-            packages/shared
-            deploy
-
-      - name: Build and smoke-test the standalone Go image
-        env:
-          ARCH: ${{ matrix.arch }}
+      - name: Confirm native builder architecture
         run: |
-          test ! -e apps/api
-          test "$(dpkg --print-architecture)" = "$ARCH"
-          docker build -f deploy/Dockerfile.go --build-arg GIT_COMMIT="$GITHUB_SHA" -t nectarpush-go:ci .
-          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' nectarpush-go:ci)" = "linux/$ARCH"
-          docker run --rm -i --network none --tmpfs /data --entrypoint /bin/sh \
-            -e EXPECTED_VERSION="$(node -p 'require("./package.json").version')" \
+          set -euo pipefail
+          actual="$(dpkg --print-architecture)"
+          if [ "$actual" != "${{ matrix.arch }}" ]; then
+            echo "expected native ${{ matrix.arch }}, got $actual" >&2
+            exit 1
+          fi
+      - name: Build Go image for ${{ matrix.arch }}
+        run: docker build -f deploy/Dockerfile.go --build-arg GIT_COMMIT="$GITHUB_SHA" -t nectarpush-go:ci .
+      - name: Check image platform
+        run: |
+          set -euo pipefail
+          platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' nectarpush-go:ci)"
+          if [ "$platform" != "linux/${{ matrix.arch }}" ]; then
+            echo "unexpected platform $platform" >&2
+            exit 1
+          fi
+      - name: Image contract checks (non-root, version, commit)
+        run: |
+          set -euo pipefail
+          expected_version="$(node -p 'require("./package.json").version')"
+          docker run --rm -i --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750 \
+            --entrypoint /bin/sh \
+            -e EXPECTED_VERSION="$expected_version" \
             -e EXPECTED_COMMIT="$GITHUB_SHA" \
+            -e EXPECT_READONLY_ROOT=1 \
+            -e NP_REQUIRE_CONTAINER=1 \
             nectarpush-go:ci -s < deploy/test_go_image.sh
-
-      - name: Check restart and offline restore to a new volume
+      - name: Default entrypoint PID 1 checks
+        run: |
+          set -euo pipefail
+          expected_version="$(node -p 'require("./package.json").version')"
+          EXPECTED_VERSION="$expected_version" EXPECTED_COMMIT="$GITHUB_SHA" \
+            bash deploy/test_go_entrypoint.sh nectarpush-go:ci
+      - name: Volume and restart persistence checks
         run: bash deploy/test_go_volume.sh nectarpush-go:ci

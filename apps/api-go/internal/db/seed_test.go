@@ -10,10 +10,13 @@ package db_test
 // in: a stub would not prove the seeded hash is one the login handler accepts.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,6 +159,37 @@ func TestSeedRootSkipsSoftDeletedRoot(t *testing.T) {
 
 	check(t, "SeedRoot", db.SeedRoot(ctx, handle, apihttp.HashPassword))
 	eq(t, "user count (including deleted)", countSeedUsers(t, queries), int64(1))
+}
+
+// TestSeedRootLogDoesNotLeakDefaultPassword pins R-01.1: the bootstrap log line
+// must not contain the default password in plaintext, while the account itself
+// still keeps the documented default credential and mustChangePassword=true so
+// the first login is forced to change it.
+func TestSeedRootLogDoesNotLeakDefaultPassword(t *testing.T) {
+	ctx := context.Background()
+	handle, queries := newSeedEmptyDB(t)
+
+	var buffer bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buffer, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	check(t, "SeedRoot", db.SeedRoot(ctx, handle, apihttp.HashPassword))
+
+	logged := buffer.String()
+	if !strings.Contains(logged, "首次启动") || !strings.Contains(logged, "首登强制改密") {
+		t.Fatalf("seed log line missing bootstrap/must-change notice: %q", logged)
+	}
+	if strings.Contains(logged, db.SeedRootPassword) || strings.Contains(logged, "123456") {
+		t.Fatalf("seed log leaked the default password: %q", logged)
+	}
+
+	root, err := queries.GetRootUser(ctx)
+	check(t, "GetRootUser", err)
+	eq(t, "root.MustChangePassword", root.MustChangePassword, true)
+	ok, err := apihttp.VerifyPassword(db.SeedRootPassword, root.PasswordHash.String)
+	check(t, "VerifyPassword(default)", err)
+	eq(t, "VerifyPassword(default)", ok, true)
 }
 
 // newSeedEmptyDB returns a database initialised by the real embedded migrations

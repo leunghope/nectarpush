@@ -71,3 +71,16 @@ UPDATE "Message" SET "channelId" = NULL WHERE "channelId" = sqlc.arg(channel_id)
 
 -- name: DetachMessageDeliveriesFromChannel :exec
 UPDATE "MessageDelivery" SET "channelId" = NULL WHERE "channelId" = sqlc.arg(channel_id);
+
+-- name: RenameUserDefaultChannel :exec
+UPDATE "User" SET "defaultChannel" = sqlc.arg(new_name)
+WHERE "id" = sqlc.arg(owner_id) AND "defaultChannel" = sqlc.arg(old_name);
+
+-- name: RenameWebhookTargetChannel :exec
+UPDATE "Webhook" SET "targetChannel" = sqlc.arg(new_name)
+WHERE "ownerId" = sqlc.arg(owner_id) AND "targetChannel" = sqlc.arg(old_name);
+
+-- name: ChannelReferences :one
+SELECT
+  (SELECT COUNT(*) FROM "User" WHERE "User"."id" = sqlc.arg(owner_id) AND "User"."defaultChannel" = sqlc.arg(default_name))
+  + (SELECT COUNT(*) FROM "Webhook" WHERE "Webhook"."ownerId" = sqlc.arg(owner_id) AND "Webhook"."targetChannel" = sqlc.arg(target_name));

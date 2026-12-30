@@ -60,7 +60,9 @@ test('13b 公告点击关闭后立即消失（无需刷新）', async ({ page })
   await patchOption(page, 'Notice', 'E2E 公告：维护通知');
   try {
     await page.goto('/');
-    const banner = page.locator('.sse-banner');
+    // 公告横幅与 SSE 重连提示共用 .sse-banner 样式类，这里按公告的语义 role=note 限定，
+    // 避免首屏 SSE 尚在 connecting 时 strict mode 同时命中两条横幅。
+    const banner = page.getByRole('note');
     await expect(banner).toContainText('E2E 公告：维护通知');
     await page.getByRole('button', { name: '关闭公告' }).click();
     await expect(banner).toHaveCount(0);
@@ -68,7 +70,7 @@ test('13b 公告点击关闭后立即消失（无需刷新）', async ({ page })
     expect(dismissed).toContain('E2E 公告');
     // 刷新后仍保持关闭
     await page.reload();
-    await expect(page.locator('.sse-banner')).toHaveCount(0);
+    await expect(page.getByRole('note')).toHaveCount(0);
   } finally {
     await patchOption(page, 'Notice', '');
   }

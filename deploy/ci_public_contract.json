@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "authority": "Authoritative public CI contract basis. Kept inside the public snapshot so public workflow and verification checks do not depend on internal-only documents. Internal documents may restate or reference these values, but this file is the public source of truth; do not copy internal SUMMARY, private rules, publish tooling, or infrastructure details into public files.",
+  "toolchain_pins": {
+    "SQLC_VERSION": "v1.31.1",
+    "OAPI_CODEGEN_VERSION": "v2.9.0",
+    "GOLANGCI_LINT_VERSION": "v2.15.0"
+  },
+  "docs_keep_regex": "^docs/(API\\.md|DATABASE\\.md|openapi\\.yaml|DEPLOYMENT\\.md|api-examples/)",
+  "public_root_docs": [
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
+  "public_docs": [
+    "docs/API.md",
+    "docs/DATABASE.md",
+    "docs/DEPLOYMENT.md",
+    "docs/openapi.yaml",
+    "docs/api-examples/README.md",
+    "docs/api-examples/push.flows.sh",
+    "docs/api-examples/push.http"
+  ],
+  "stripped_exact": [
+    "PROJECT_INDEX.md",
+    "AGENTS.md",
+    "scripts/publish-github.sh"
+  ],
+  "stripped_prefixes": [
+    "AGENTS.md.bak-"
+  ],
+  "public_files": {
+    "docs_contract_checker": "deploy/check_public_docs.py",
+    "docs_gate": "deploy/check_docs_gate.py",
+    "contract_checker": "deploy/check_ci_public_contract.py",
+    "snapshot_integration_test": "deploy/test_public_snapshot.py",
+    "scope_helper": "deploy/ci_scope.py",
+    "audit_script": "deploy/test_ci_workflow.py",
+    "audit_semantics": "deploy/ci_audit_semantics.py",
+    "public_docs_scan_entry": "scripts/check-public-docs.sh",
+    "public_docs_scanner": "scripts/public_docs_scan.py",
+    "public_docs_tests": "deploy/test_public_docs.py",
+    "contract_negative_tests": "deploy/test_ci_public_contract.py"
+  }
+}
