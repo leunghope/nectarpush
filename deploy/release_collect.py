@@ -270,12 +270,28 @@ def verify_required_checks(checks):
         raise CollectionError("invalid_check_source")
 
 
-def verify_repository_read(client, repo_path, repository, sha):
+def actions_checkout(environment, sha):
+    ref = environment.get("GITHUB_REF")
+    return (environment.get("GITHUB_ACTIONS") == "true"
+            and environment.get("GITHUB_REPOSITORY") == SOLO_REPOSITORY
+            and environment.get("GITHUB_REPOSITORY_ID") == str(SOLO_REPOSITORY_ID)
+            and environment.get("GITHUB_SHA") == environment.get("GITHUB_WORKFLOW_SHA") == sha
+            and isinstance(ref, str) and ref.startswith(("refs/heads/", "refs/tags/"))
+            and environment.get("GITHUB_WORKFLOW_REF") ==
+            f"{SOLO_REPOSITORY}/.github/workflows/docker-publish.yml@{ref}")
+
+
+def verify_repository_read(client, repo_path, repository, sha, *, actions_dispatch=False):
     if "permissions" in repository:
         permissions = repository["permissions"]
-        if not isinstance(permissions, dict) or permissions.get("pull") is not True:
+        if not isinstance(permissions, dict) or type(permissions.get("pull")) is not bool:
             raise CollectionError("invalid_read_permission")
-        return
+        # GitHub reports the user role as false even for an installation token
+        # with Contents: read. Require direct evidence on both collection passes.
+        if not actions_dispatch:
+            if not permissions["pull"]:
+                raise CollectionError("invalid_read_permission")
+            return
     verify_public_commit(client, repo_path, repository, sha)
 
 
@@ -294,8 +310,7 @@ def verify_public_commit(client, repo_path, repository, sha):
 
 def check_contents(client, environment, sha):
     """Exercise the actual checkout read without collecting release credentials or eligibility."""
-    if (environment.get("GITHUB_REPOSITORY") != SOLO_REPOSITORY or environment.get("GITHUB_SHA") != sha
-            or not release_gate.SHA.fullmatch(sha)):
+    if not actions_checkout(environment, sha) or not release_gate.SHA.fullmatch(sha):
         raise CollectionError("invalid_context")
     path = "/repos/" + SOLO_REPOSITORY
     repository, _ = client.get(path)
@@ -306,11 +321,11 @@ def check_contents(client, environment, sha):
                       "pull": pull if type(pull) is bool else None}, separators=(",", ":")))
 
 
-def protected_default_branch(client, repo_path, repo, sha, expected_branch=None):
+def protected_default_branch(client, repo_path, repo, sha, expected_branch=None, *, actions_dispatch=False):
     repository, _ = client.get(repo_path)
     if not isinstance(repository, dict) or repository.get("full_name") != repo:
         raise CollectionError("invalid_repository")
-    verify_repository_read(client, repo_path, repository, sha)
+    verify_repository_read(client, repo_path, repository, sha, actions_dispatch=actions_dispatch)
     branch_name = repository.get("default_branch")
     if (not isinstance(branch_name, str) or not branch_name
             or (expected_branch is not None and branch_name != expected_branch)):
@@ -441,7 +456,8 @@ def collect(client, environment, event, checkout_sha, package, *, before_tag=Fal
         raise CollectionError("invalid_context")
     owner, name = repo.split("/")
     repo_path = "/repos/" + parse.quote(owner, safe="") + "/" + parse.quote(name, safe="")
-    branch_name = protected_default_branch(client, repo_path, repo, sha)
+    actions_dispatch = actions_checkout(environment, sha)
+    branch_name = protected_default_branch(client, repo_path, repo, sha, actions_dispatch=actions_dispatch)
     if not before_tag and resolve_tag(client, repo_path, tag) != sha:
         raise CollectionError("invalid_target_tag")
     runs = client.pages(repo_path + "/actions/workflows/ci.yml/runs",
@@ -490,7 +506,7 @@ def collect(client, environment, event, checkout_sha, package, *, before_tag=Fal
     if not isinstance(current, dict) or any(current.get(key) != run.get(key) for key in
             ("id", "run_attempt", "head_sha", "head_branch", "check_suite_id", "path", "event", "status", "conclusion")):
         raise CollectionError("invalid_run")
-    protected_default_branch(client, repo_path, repo, sha, branch_name)
+    protected_default_branch(client, repo_path, repo, sha, branch_name, actions_dispatch=actions_dispatch)
     if not before_tag and resolve_tag(client, repo_path, tag) != sha:
         raise CollectionError("invalid_target_tag")
     return {"tag": tag, "sha": sha, "package_version": package["version"], "run": run,

@@ -679,8 +679,47 @@ class SoloReleaseTests(unittest.TestCase):
     def snapshot(self, before_tag=False):
         return collector.collect(self.client, self.env, self.event, SHA, {"version": "1.2.3"}, before_tag=before_tag)
 
+    def actions_checkout(self):
+        self.client.repository.update(private=False, permissions={"pull": False})
+        self.env.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY_ID="1456563979",
+                        GITHUB_WORKFLOW_SHA=SHA, GITHUB_WORKFLOW_REF=(
+                            "example/project/.github/workflows/docker-publish.yml@" + self.env["GITHUB_REF"]))
+
+    def test_actions_read_proof_requires_the_exact_dispatch_and_two_tree_reads(self):
+        with mock.patch.object(collector.subprocess, "run") as git:
+            git.return_value.stdout = TREE
+            self.actions_checkout()
+            self.assertTrue(release_gate.evaluate(self.snapshot())["eligible"])
+            self.env["GITHUB_REF"] = self.event["ref"] = "refs/heads/main"
+            self.event["inputs"]["action"] = "validate"
+            self.client.tags = []
+            self.actions_checkout()
+            self.assertTrue(release_gate.check_candidate(self.snapshot(True))["ready_for_tag"])
+            self.assertEqual(self.client.calls.count((REPO + "/git/commits/" + SHA, None)), 4)
+            git.side_effect = [mock.Mock(stdout=TREE), mock.Mock(stdout=TAG_SHA)]
+            with self.assertRaisesRegex(collector.CollectionError, "invalid_commit_tree"):
+                self.snapshot(True)
+
+    def test_false_pull_outside_actions_and_invalid_role_or_identity_still_fail(self):
+        self.actions_checkout()
+        with mock.patch.object(collector.subprocess, "run") as git:
+            for key, value in (("GITHUB_ACTIONS", "false"), ("GITHUB_REPOSITORY_ID", "123"),
+                               ("GITHUB_WORKFLOW_SHA", TAG_SHA), ("GITHUB_EVENT_NAME", "push"),
+                               ("GITHUB_WORKFLOW_REF", "example/project/.github/workflows/ci.yml@refs/tags/v1.2.3"),
+                               ("GITHUB_WORKFLOW_REF", "example/project/.github/workflows/docker-publish.yml@refs/heads/main")):
+                with self.subTest(key=key), mock.patch.dict(self.env, {key: value}):
+                    with self.assertRaises(collector.CollectionError):
+                        self.snapshot()
+            for fields in ({"fork": True}, {"private": True}, {"id": 2},
+                           *({"permissions": v} for v in (None, {}, {"pull": 0}, {"pull": "false"}))):
+                with self.subTest(fields=fields), mock.patch.dict(self.client.repository, fields):
+                    with self.assertRaises(collector.CollectionError):
+                        self.snapshot()
+            git.assert_not_called()
+
     def test_contents_probe_checks_the_actual_tree_even_when_pull_is_true(self):
-        self.client.repository['private'] = False
+        self.actions_checkout()
+        self.client.repository['permissions']['pull'] = True
         with mock.patch.object(collector.subprocess, 'run') as git:
             git.return_value.stdout = TREE
             collector.check_contents(self.client, self.env, SHA)
