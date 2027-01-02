@@ -50,6 +50,7 @@ export function AccountMenu({ variant = 'topbar' }: { variant?: 'topbar' | 'comp
         className="account-trigger"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={`账户菜单：${user?.display_name || user?.username || '当前用户'}`}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="avatar" aria-hidden="true">

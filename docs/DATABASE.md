@@ -1,6 +1,6 @@
 # 数据库支持与运维指南
 
-适用范围：NectarPush Go 单后端（v0.4.0）。SQLite 仍是默认数据库；可显式选择 MySQL 或 PostgreSQL。Node/NestJS 后端及其 Prisma 依赖已于 2026-12-29 按授权移除，不再作为数据库兼容或部署选项。
+适用范围：NectarPush Go 单后端（v0.3.0 及后续整改代码）。SQLite 仍是默认数据库；可显式选择 MySQL 或 PostgreSQL。Node/NestJS 后端及其 Prisma 依赖已于 2026-12-29 按授权移除，不再作为数据库兼容或部署选项。
 
 > 状态说明（2026-12-30 最终树定稿，第二轮整改）：Go 单后端与三库代码已实现。本机隔离环境已实测 SQLite、MySQL 8.4.2、PostgreSQL 17.12 的连接、TLS 证书矩阵、运行账号最小权限、迁移中断/恢复、备份恢复与真实库门禁；TLS 与权限测试由 `scripts/test-db-tls.sh` 在本机自建实例完成。另在远端隔离 Linux 测试主机（amd64、Debian 13、2 vCPU/6 GiB）上完成最终交付树 Go 镜像 `8f75e6302980…`（非 root `10001:10001`、只读根）的默认入口、镜像冒烟、SQLite 命名卷备份/恢复演练、真实 Compose 启动/重启/停启/`down`+`up` 持久化（live Compose 42/42、0 skipped）、ENV-03 启动失败/恢复 7/7，以及**容器化 MySQL 8.4.13 / PostgreSQL 17.12 应用冒烟**（460/460 探针断言，DML-only 运行账号、迁移账号分离；隔离桥接明文 + 显式 `NP_ALLOW_INSECURE_DB=1`，**未验 TLS**）。最终树完整 `verify.sh`（默认 SQLite 17/17、真实三库 23/23、`--go` 16/16）已在内部隔离验证中复跑通过，证据保留在内部第二轮最终验证记录（不随公开仓库发布）。**尚未验证**：arm64 镜像、真实 GitHub Actions 工作流运行、容器内 TLS 与备份/`migrate-data`、远端生产库与生产部署。本文区分「已实现 / 已本机实测 / 远端隔离环境实测 / 待环境验证」，未执行项目不视为通过；第二轮远端实测证据保存在内部验证记录（不随公开仓库发布）。
 
@@ -76,7 +76,7 @@ CLI 是跨三库的可移植运维入口，归档只包含 8 张业务表。语�
 
 ## 6. SQLite 目录/卷的部署备份与恢复（`deploy/`）
 
-适用于宿主机目录或 Docker 命名卷，不做跨引擎搬迁：
+适用于宿主机目录或 Docker 命名卷，不做跨引擎搬迁。示例镜像标签 `0.5.0` 对应候选版本，正式发布前镜像可用性待确认：
 
 ```bash
 # 备份：必须显式指定来源与输出根目录（环境变量 NP_DATA_DIR/NP_BACKUP_ROOT 亦可）
@@ -84,7 +84,7 @@ bash deploy/backup.sh -d /srv/nectarpush/data -o /var/backups/nectarpush
 # 容器原本在运行时，-c 会先停写、备份后自动启动并等待运行/健康检查
 bash deploy/backup.sh -d /srv/nectarpush/data -o /var/backups/nectarpush -c nectarpush
 # 命名卷（需 --image 或由 -c 推导）
-bash deploy/backup.sh -v nectarpush_data -o /var/backups/nectarpush --image ghcr.io/leunghope/nectarpush:0.4.0
+bash deploy/backup.sh -v nectarpush_data -o /var/backups/nectarpush --image ghcr.io/leunghope/nectarpush:0.5.0
 
 # 恢复：先校验归档，再恢复到已存在的空目录或全新命名卷
 bash deploy/restore.sh -d /srv/nectarpush/data /var/backups/nectarpush/nectarpush-....tar.gz
@@ -106,9 +106,11 @@ bash deploy/restore.sh -d /srv/nectarpush/data /var/backups/nectarpush/nectarpus
   `NP_INTEGRATION_MYSQL_URL`、`NP_INTEGRATION_POSTGRES_URL`、`NP_TEST_MYSQL_URL`、`NP_TEST_POSTGRES_URL`、`NP_RUNTIME_MYSQL_URL`、`NP_RUNTIME_MYSQL_EMPTY_URL`、`NP_RUNTIME_POSTGRES_URL`、`NP_RUNTIME_POSTGRES_EMPTY_URL`。
   其中 `NP_INTEGRATION_*` 为迁移/集成测试库，`NP_TEST_*` 为 DB-03 测试库，`NP_RUNTIME_*` 为运行账号（仅 DML）测试库及其空库。变量说明与负例口径见内部验证清单（不在公开快照）；未设置 `NP_VERIFY_REAL_DB=1` 时真实库步骤跳过，不能当作真实库通过。
 - **TLS 与最小权限夹具**（B1 新增，无需 Docker）：`bash scripts/test-db-tls.sh` 生成私有 CA、错误 CA 与仅 SAN `IP:127.0.0.1` 的服务证书，在本机回环端口起 MySQL 8.4 TLS/PLAIN 与 PostgreSQL 17 TLS/PLAIN 隔离实例，先用 `mysql`/`psql` CLI 证明 GOOD 可连接且 PLAIN 拒绝 TLS，再跑 Go `TestTLSVerificationIntegration`（8 个 `NP_TLS_*` 变量），全部通过后清理实例。`bash scripts/test-db-tls.sh --runtime` 额外创建低权运行账号、应用管理员迁移并跑 `TestRuntimeLeastPrivilege`（4 个 `NP_RUNTIME_*` 变量）。
-  - 用法：`scripts/test-db-tls.sh [--runtime] [--env-out FILE]`；`--env-out` 写入 0600 的可 `source` 文件（`NP_REQUIRE_TLS_INTEGRATION=1`、8 个 TLS 变量，`--runtime` 时再加 4 个 runtime 变量），配合 `NP_TLS_KEEP=1` 可保留实例并喂给 `NP_VERIFY_REAL_DB=1 bash scripts/verify.sh`；`NP_TLS_ENV_OUT` 等价；`NP_TLS_KEEP=1` 在成功/失败路径都保留已启动实例；`NP_DB_TLS_LOG_DIR` 改日志目录（默认 `/tmp/np2-dbconn/tls-XXXXXX`）。`-h/--help` 查看完整说明；退出码 0 通过、1 夹具或测试失败、2 缺前置/用法错/端口占用。
+  - 首选 `bash scripts/test-db-tls.sh --verify-local`。在临时实例内创建独立集成库、备份库和每轮各自的浏览器空库，执行三轮三引擎门禁并关停全部实例。只在隔离测试机运行。不得与 KEEP 或外部 env-out 组合。
+  - `--runtime` 可以独立验证 TLS 和运行账号。默认动态选择回环端口。仅在外层[受管任务](../CONTRIBUTING.md#临时资源生命周期)内使用 `NP_TLS_KEEP=1` 和 `--env-out "$NP_RUN_WORK/tls.env"` 分步复用，失败时立即请求停库。临时凭据文件为 0600，脱敏日志默认归档到 `NP_RUN_EVIDENCE`，可通过 `NP_DB_TLS_LOG_DIR` 设置。普通退出不保留数据目录和证书。
+  - `scripts/verify-db-fixture.sh` 默认随机前缀，只创建新库和新账号。已有库、账号或输出文件冲突时失败，禁止删除后重试。外部管理员连接须指向经确认的单次测试实例，造库脚本不会自行释放外接服务器，调用方须把整台测试实例纳入收尾清单。
   - 8 个 TLS 变量：`NP_TLS_MYSQL_GOOD_URL`、`NP_TLS_MYSQL_BAD_CA_URL`、`NP_TLS_MYSQL_BAD_HOST_URL`、`NP_TLS_MYSQL_PLAIN_URL`、`NP_TLS_POSTGRES_GOOD_URL`、`NP_TLS_POSTGRES_BAD_CA_URL`、`NP_TLS_POSTGRES_BAD_HOST_URL`、`NP_TLS_POSTGRES_PLAIN_URL`。负例口径：GOOD 必须真实连接成功（MySQL 8.4.2/TLS_AES_128_GCM_SHA256，PG 17.12/TLS_AES_256_GCM_SHA384）；BAD_CA、BAD_HOST 必须报 `* connect: TLS verification failed`；PLAIN 报 `* connect: TLS negotiation failed`；失败后 GOOD 复测仍成功；错误输出不含凭据。缺变量时带 `NP_REQUIRE_TLS_INTEGRATION=1` 会硬失败并列出缺失变量。
-  - 要求：本机 `go`、`openssl`、MySQL 8.4（`NP_MYSQL_BASE`，默认 `/private/tmp/np-mysql`）、PostgreSQL 17（`NP_PG_BASE`，默认 `/private/tmp/np-pg`）；只绑定 `127.0.0.1`；夹具内测试口令为一次性合成值（`np_tls_test_pw`/`np_admin_test_pw`/`np_runtime_test_pw`）。运行账号创建/授权 SQL 示例保留在 B1 证据目录（不随仓库提交）。
+  - 要求：本机 `go`、`openssl`、MySQL 8.4（`NP_MYSQL_BASE`，默认 `/private/tmp/np-mysql`）、PostgreSQL 17（`NP_PG_BASE`，默认 `/private/tmp/np-pg`）；只绑定 `127.0.0.1`。每轮使用独立随机口令。运行账号创建/授权 SQL 示例保留在 B1 证据目录（不随仓库提交）。
   - 本机结果（2026-12-29）：`bash scripts/test-db-tls.sh --runtime` 退出 0（运行目录 `/tmp/np2-dbconn/tls-Fb2MK7`）；6 个固定实例端口 33221/33222/33223（MySQL TLS/PLAIN/runtime）与 55321/55322/55323（PG TLS/PLAIN/runtime）均只绑回环、退出时清理，未遗留进程。缺失变量负例（未带 `NP_REQUIRE_TLS_INTEGRATION`/`NP_REQUIRE_DB_INTEGRATION`）显示 SKIP 并硬失败，见 §8。
 - 测试负例口径：要求 `NP_REQUIRE_TLS_INTEGRATION=1` 时缺任一 TLS 变量必须失败并报 `requires all TLS fixtures; missing: ...`（退出 1）；`NP_REQUIRE_DB_INTEGRATION=1` 缺 `NP_RUNTIME_MYSQL_URL`/`NP_RUNTIME_MYSQL_EMPTY_URL`（及 PG 对应）同样硬失败。不要以 SKIP 当作通过。
 

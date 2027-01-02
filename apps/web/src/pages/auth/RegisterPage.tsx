@@ -90,6 +90,10 @@ export function RegisterPage() {
     }
   }
 
+  const invalidUsername = error === '请填写用户名和密码' && !form.username;
+  const invalidPassword = (error === '请填写用户名和密码' && !form.password) || (error === '密码长度需为 8–20 位' && (form.password.length < 8 || form.password.length > 20));
+  const invalidEmail = error === '请先填写邮箱' && !form.email;
+
   return (
     <AuthShell
       kicker="Auth / Register"
@@ -102,26 +106,26 @@ export function RegisterPage() {
       }
     >
       <form onSubmit={submit} noValidate>
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && <div id="auth-form-error"><Alert tone="error">{error}</Alert></div>}
         <Field label="用户名" htmlFor="username" hint="1–12 位" required>
-          <input id="username" className="input" autoComplete="username" value={form.username} onChange={(e) => set('username', e.target.value)} />
+          <input id="username" aria-required="true" aria-invalid={invalidUsername || undefined} aria-describedby={invalidUsername ? 'auth-form-error' : undefined} className="input" autoComplete="username" value={form.username} onChange={(e) => set('username', e.target.value)} />
         </Field>
         <Field label="密码" htmlFor="password" hint="8–20 位" required>
-          <input id="password" type="password" className="input" autoComplete="new-password" value={form.password} onChange={(e) => set('password', e.target.value)} />
+          <input id="password" aria-required="true" aria-invalid={invalidPassword || undefined} aria-describedby={invalidPassword ? 'auth-form-error' : undefined} type="password" className="input" autoComplete="new-password" value={form.password} onChange={(e) => set('password', e.target.value)} />
         </Field>
         <Field label="显示名称" htmlFor="display_name" hint="可选 · ≤20 位">
           <input id="display_name" className="input" value={form.display_name} onChange={(e) => set('display_name', e.target.value)} />
         </Field>
         <Field label="邮箱" htmlFor="email" hint="如已开启邮箱验证，则必填">
-          <input id="email" type="email" className="input" autoComplete="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
+          <input id="email" aria-invalid={invalidEmail || undefined} aria-describedby={invalidEmail ? 'auth-form-error' : undefined} type="email" className="input" autoComplete="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
         </Field>
         <Field
           label="邮箱验证码"
           htmlFor="code"
           hint="如已开启邮箱验证，则必填"
         >
-          <div className="input-group">
-            <input id="code" className="input" value={form.code} onChange={(e) => set('code', e.target.value)} />
+          <div className="input-group" style={{ flexWrap: 'wrap' }}>
+            <input id="code" className="input" style={{ minWidth: 0, flex: '1 1 10rem' }} value={form.code} onChange={(e) => set('code', e.target.value)} />
             <button type="button" className="btn" onClick={sendCode} disabled={sending || cooldown > 0}>
               {cooldown > 0 ? `${cooldown}s` : sending ? '发送中…' : '获取验证码'}
             </button>

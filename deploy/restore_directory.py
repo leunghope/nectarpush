@@ -295,7 +295,9 @@ def _restore_directory(
         if container is not None:
             restart = _container_running(container)
             if restart:
-                _docker("stop", container)
+                _docker("stop", "-t", "-1", container)
+                if _container_running(container):
+                    raise RestoreError("未确认容器已停止，拒绝替换数据目录")
         # Re-check the target after extraction and (if any) container stop.
         if not target.exists() or not os.path.samestat(original_stat, target.stat()):
             raise RestoreError("恢复期间目标目录已被替换")
@@ -316,12 +318,11 @@ def _restore_directory(
         rollback_ok = True
         try:
             if switched:
-                if restart:
-                    try:
-                        if _container_running(container):
-                            _docker("stop", container)
-                    except Exception:
-                        pass
+                if restart and _container_running(container):
+                    # 停机未确认时保留现场，禁止移动仍在写入的数据目录。
+                    _docker("stop", "-t", "-1", container)
+                    if _container_running(container):
+                        raise RestoreError("回滚前容器仍在运行，已保留恢复工作区")
                 failed = workspace / "failed"  # type: ignore[operator]
                 target.rename(failed)
                 previous.rename(target)  # type: ignore[union-attr]
@@ -432,7 +433,11 @@ def _restore_volume(
         label_value = work_path.name
         # Docker silently reuses an existing volume when the name exists.  Only a
         # newly created volume gets our unique label; a stale label means reuse.
-        _docker("volume", "create", "--label", f"nectarpush.restore={label_value}", volume)
+        labels = ["--label", f"nectarpush.restore={label_value}"]
+        run_id = os.environ.get("NP_RUN_ID", "")
+        if re.fullmatch(r"[0-9a-f]{24}", run_id) and volume == f"np-{run_id}-restored":
+            labels += ["--label", f"np.run={run_id}"]
+        _docker("volume", "create", *labels, volume)
         label = _docker(
             "volume", "inspect", "--format", '{{index .Labels "nectarpush.restore"}}', volume
         )

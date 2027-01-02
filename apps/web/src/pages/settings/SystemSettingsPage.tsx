@@ -10,7 +10,8 @@ import { Switch } from '@/components/ui/Field';
 import { Icon } from '@/components/ui/Icon';
 import { SettingsLayout, SettingsSection, SettingRow, type SettingsNavItem } from '@/components/layout/SettingsLayout';
 import { OAuthProvidersForm } from './OAuthProvidersForm';
-import { parseProviderDrafts, readIconFile, validateProviderDrafts } from './oauthProviders';
+import './system-settings.css';
+import { parseProviderDrafts, readIconFile, validateProviderDrafts, type ProviderDraft } from './oauthProviders';
 
 const LABELS: Record<string, string> = {
   SystemName: '站点名称',
@@ -48,8 +49,8 @@ const HINTS: Record<string, string> = {
   TurnstileCheckEnabled: '开启需先填写 Site Key 与 Secret Key',
   TurnstileSiteKey: '来自 Cloudflare Turnstile 控制台',
   TurnstileSecretKey: '敏感项，留空保持不变',
-  MessagePersistenceEnabled: '关闭后消息不落库',
-  MessageRenderEnabled: '允许公开正文页访问',
+  MessagePersistenceEnabled: '关闭后消息不落库：没有历史记录，也无法使用异步投递（async 需要持久化）',
+  MessageRenderEnabled: '仅控制公开正文页 /message/{uuid} 是否可访问；关闭后分享链接返回 404，状态查询不受影响',
 };
 
 const BOOLEAN_KEYS = new Set([
@@ -77,6 +78,17 @@ const GROUPS: Group[] = [
 
 const SECTIONS: SettingsNavItem[] = GROUPS.map((g) => ({ id: g.id, label: g.title }));
 
+type ModuleOutcome = {
+  message: string;
+  saved: string[];
+  failed: string | null;
+  pending: string[];
+};
+
+function labelOf(key: string): string {
+  return LABELS[key] ?? key;
+}
+
 export function SystemSettingsPage() {
   useDocumentTitle('系统设置');
   const qc = useQueryClient();
@@ -84,10 +96,13 @@ export function SystemSettingsPage() {
   const [baseline, setBaseline] = useState<Record<string, string>>({});
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set(GROUPS.map((g) => g.id)));
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [oauthDrafts, setOauthDrafts] = useState<ProviderDraft[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, ModuleOutcome | undefined>>({});
   // Baseline is mirrored in a ref so the refresh effect can tell "untouched" from
   // "edited but not saved yet" without depending on its own state.
   const baselineRef = useRef<Record<string, string>>({});
+  const draftRef = useRef<Record<string, string>>({});
 
   const optionsQ = useQuery({
     queryKey: ['options'],
@@ -105,18 +120,31 @@ export function SystemSettingsPage() {
     if (!optionsQ.data) return;
     const server: Record<string, string> = {};
     for (const o of optionsQ.data.items) server[o.key] = o.value ?? '';
+    const prevDraft = draftRef.current;
     const prevBaseline = baselineRef.current;
     baselineRef.current = server;
     setBaseline(server);
-    setDraft((prev) => {
-      const next = { ...prev };
-      for (const key of Object.keys(server)) {
-        const touched = prev[key] !== undefined && prev[key] !== (prevBaseline[key] ?? '');
-        if (!touched) next[key] = server[key];
+    const nextDraft = { ...prevDraft };
+    let oauthSynced: ProviderDraft[] | null = null;
+    for (const key of Object.keys(server)) {
+      const touched = prevDraft[key] !== undefined && prevDraft[key] !== (prevBaseline[key] ?? '');
+      if (!touched) {
+        nextDraft[key] = server[key];
+        if (key === 'OAuth2Providers') {
+          oauthSynced = parseProviderDrafts(server[key]);
+        }
       }
-      return next;
-    });
+    }
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    if (oauthSynced !== null) {
+      setOauthDrafts(oauthSynced);
+    }
   }, [optionsQ.data]);
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   const map = useMemo(() => {
     const m: Record<string, Option> = {};
@@ -127,15 +155,28 @@ export function SystemSettingsPage() {
   // Stage 9 (design §5.2): live-validate the OAuth2 provider form so an invalid
   // config blocks saving that module instead of hitting the API's 422.
   const oauthIssues = useMemo(
-    () => validateProviderDrafts(parseProviderDrafts(draft['OAuth2Providers'] ?? '[]')),
-    [draft],
+    () => validateProviderDrafts(oauthDrafts),
+    [oauthDrafts],
   );
 
-  const changedKeys = (g: Group) => g.keys.filter((k) => (draft[k] ?? '') !== (baseline[k] ?? ''));
+  // 已配置的敏感项留空（含纯空白）表示保持原值：与提交语义一致，不视为未保存改动。
+  const keepsOriginalSecret = (key: string) => {
+    const opt = map[key];
+    return !!opt && opt.sensitive && opt.configured && (draft[key] ?? '').trim() === '';
+  };
+  const changedKeys = (g: Group) =>
+    g.keys.filter((k) => (draft[k] ?? '') !== (baseline[k] ?? '') && !keepsOriginalSecret(k));
   const isDirty = (g: Group) => changedKeys(g).length > 0;
 
   function change(key: string, value: string) {
-    setDraft((d) => ({ ...d, [key]: value }));
+    const next = { ...draftRef.current, [key]: value };
+    draftRef.current = next;
+    setDraft(next);
+  }
+
+  function changeOAuthProviders(value: string, drafts?: ProviderDraft[]) {
+    change('OAuth2Providers', value);
+    setOauthDrafts(drafts ?? parseProviderDrafts(value));
   }
 
   function toggleSection(id: string) {
@@ -148,35 +189,56 @@ export function SystemSettingsPage() {
   }
 
   async function saveModule(g: Group) {
+    if (savingId !== null) return;
     setErrors((e) => ({ ...e, [g.id]: '' }));
+    setOutcomes((o) => ({ ...o, [g.id]: undefined }));
     if (g.id === 'oauth' && oauthIssues.length > 0) {
       setErrors((e) => ({ ...e, oauth: 'OAuth2 提供方配置未通过校验，请先修正表单中的错误' }));
       setOpenIds((prev) => new Set(prev).add('oauth'));
       return;
     }
-    const keys = changedKeys(g);
+    let keys = changedKeys(g);
     if (keys.length === 0) return;
+    // 启用前先提交密钥，关闭时仍先关闭开关。
+    if (g.id === 'turnstile' && keys.includes('TurnstileCheckEnabled') && draftRef.current.TurnstileCheckEnabled === 'true') {
+      keys = [...keys.filter((key) => key !== 'TurnstileCheckEnabled'), 'TurnstileCheckEnabled'];
+    }
+    // 冻结本次提交的键和值：保存期间继续编辑的内容不会进入本次请求，也不会被覆盖。
+    const snapshot = keys.map((key) => ({ key, value: draftRef.current[key] ?? '' }));
     setSavingId(g.id);
-    try {
-      for (const key of keys) {
-        const opt = map[key];
-        if (!opt) continue;
-        const value = draft[key] ?? '';
-        if (opt.sensitive && opt.configured && value.trim() === '') continue;
+    const saved: string[] = [];
+    let failed: string | null = null;
+    let failureMessage = '';
+    let pending: string[] = [];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const { key, value } = snapshot[i];
+      const opt = map[key];
+      if (!opt) continue;
+      try {
         await call(api.PATCH('/api/options', { body: { key, value } }));
+        saved.push(key);
+        // 逐项推进基线：保存期间继续编辑的键仍保持未保存状态
+        const committed = { ...baselineRef.current, [key]: value };
+        baselineRef.current = committed;
+        setBaseline(committed);
+      } catch (err) {
+        failed = key;
+        failureMessage = opt.sensitive || key === 'OAuth2Providers'
+          ? '敏感配置保存失败，请检查输入后重试'
+          : errMessage(err);
+        pending = snapshot.slice(i + 1).map(({ key: restKey }) => restKey);
+        break;
       }
-      // 立即推进基线，避免刷新窗口期内按钮仍然可点
-      const committed: Record<string, string> = {};
-      for (const key of keys) committed[key] = draft[key] ?? '';
-      baselineRef.current = { ...baselineRef.current, ...committed };
-      setBaseline((b) => ({ ...b, ...committed }));
-      toast.success(`已保存：${g.title}`);
+    }
+    setSavingId(null);
+    if (saved.length > 0) {
       qc.invalidateQueries({ queryKey: ['options'] });
       qc.invalidateQueries({ queryKey: ['public-branding'] });
-    } catch (err) {
-      setErrors((e) => ({ ...e, [g.id]: errMessage(err) }));
-    } finally {
-      setSavingId(null);
+    }
+    if (failed) {
+      setOutcomes((o) => ({ ...o, [g.id]: { message: failureMessage, saved, failed, pending } }));
+    } else {
+      toast.success(`已保存：${g.title}`);
     }
   }
 
@@ -193,7 +255,7 @@ export function SystemSettingsPage() {
           checked={value === 'true'}
           disabled={masked}
           onChange={(b) => change(key, b ? 'true' : 'false')}
-          label={masked ? '已配置（未回显）' : value === 'true' ? '开启' : '关闭'}
+          label={`${labelOf(key)}：${masked ? '已配置（未回显）' : value === 'true' ? '开启' : '关闭'}`}
         />
       );
     }
@@ -228,99 +290,125 @@ export function SystemSettingsPage() {
       );
     }
     if (TEXTAREA_KEYS.has(key)) {
-      return <textarea className="textarea" rows={3} value={value} onChange={(e) => change(key, e.target.value)} placeholder={o.sensitive && o.configured ? '已配置（留空保持不变）' : ''} />;
+      return <textarea aria-label={labelOf(key)} className="textarea" rows={3} value={value} onChange={(e) => change(key, e.target.value)} placeholder={o.sensitive && o.configured ? '已配置（留空保持不变）' : ''} />;
     }
     if (o.sensitive) {
-      return <input type="password" className="input" value={value} onChange={(e) => change(key, e.target.value)} placeholder={o.configured ? '已配置（留空保持不变）' : ''} autoComplete="new-password" />;
+      return <input aria-label={labelOf(key)} type="password" className="input" value={value} onChange={(e) => change(key, e.target.value)} placeholder={o.configured ? '已配置（留空保持不变）' : ''} autoComplete="new-password" />;
     }
     if (NUMBER_KEYS.has(key)) {
-      return <input type="number" className="input" value={value} onChange={(e) => change(key, e.target.value)} />;
+      return <input aria-label={labelOf(key)} type="number" className="input" value={value} onChange={(e) => change(key, e.target.value)} />;
     }
-    return <input className="input" value={value} onChange={(e) => change(key, e.target.value)} />;
+    return <input aria-label={labelOf(key)} className="input" value={value} onChange={(e) => change(key, e.target.value)} />;
   }
 
   return (
     <>
       <PageHead eyebrow="Admin / System" title="系统设置" description="站点、注册、邮件、OAuth2 与渲染策略" />
-      <SettingsLayout
-        sections={SECTIONS}
-        onNavigate={(id) => setOpenIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))}
-      >
-        {optionsQ.isError ? (
-          <Alert tone="error">加载失败：{errMessage(optionsQ.error)}</Alert>
-        ) : optionsQ.isLoading ? (
-          <div className="panel"><div className="panel-body"><SkeletonRows rows={10} /></div></div>
-        ) : (
-          GROUPS.map((g) => {
-            const dirty = isDirty(g);
-            const count = changedKeys(g).length;
-            const saving = savingId === g.id;
-            const canSave = g.keys.length > 0;
-            return (
-              <SettingsSection
-                key={g.id}
-                id={g.id}
-                title={g.title}
-                description={g.description}
-                collapsible
-                open={openIds.has(g.id)}
-                onToggle={() => toggleSection(g.id)}
-                badge={dirty ? <span className="section-dirty-dot" aria-label="有未保存的改动" /> : undefined}
-                actions={
-                  canSave ? (
+      <div className="system-settings-page">
+        <SettingsLayout
+          sections={SECTIONS}
+          onNavigate={(id) => setOpenIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))}
+        >
+          {optionsQ.isError ? (
+            <Alert tone="error">加载失败：{errMessage(optionsQ.error)}</Alert>
+          ) : optionsQ.isLoading ? (
+            <div className="panel"><div className="panel-body"><SkeletonRows rows={10} /></div></div>
+          ) : (
+            GROUPS.map((g) => {
+              const dirty = isDirty(g);
+              const count = changedKeys(g).length;
+              const saving = savingId === g.id;
+              const outcome = outcomes[g.id];
+              const canSave = g.keys.length > 0;
+              return (
+                <SettingsSection
+                  key={g.id}
+                  id={g.id}
+                  title={g.title}
+                  description={g.description}
+                  collapsible
+                  open={openIds.has(g.id)}
+                  onToggle={() => toggleSection(g.id)}
+                  badge={dirty ? <span className="section-dirty-dot" aria-label="有未保存的改动" /> : undefined}
+                  actions={
+                    canSave ? (
+                      <>
+                        <span className="section-status" role="status">{dirty ? `${count} 项未保存` : '当前已是最新'}</span>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          data-testid={`settings-save-${g.id}`}
+                          onClick={() => void saveModule(g)}
+                          disabled={!dirty || savingId !== null}
+                          title="仅保存本模块有改动的项，逐项提交后立即生效"
+                        >
+                          {saving ? '保存中…' : '保存本模块'}
+                        </button>
+                      </>
+                    ) : undefined
+                  }
+                >
+                  {errors[g.id] ? <div className="section-error" role="alert">{errors[g.id]}</div> : null}
+                  {outcome && (
+                    <div className="section-error" role="alert">
+                      <div>保存未完成：{outcome.message}</div>
+                      <ul className="system-settings-outcome-list">
+                        {outcome.saved.length > 0 && <li>已生效：{outcome.saved.map(labelOf).join('、')}</li>}
+                        {outcome.failed && <li>失败：{labelOf(outcome.failed)}</li>}
+                        {outcome.pending.length > 0 && <li>未提交：{outcome.pending.map(labelOf).join('、')}</li>}
+                      </ul>
+                      {outcome.failed && (
+                        <p className="system-settings-outcome-help">
+                          各项逐条提交，已生效项不会因后续失败回滚；修正后可再次点击「保存本模块」重试。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {g.id === 'oauth' ? (
+                    <OAuthProvidersForm
+                      value={draft['OAuth2Providers'] ?? '[]'}
+                      onChange={changeOAuthProviders}
+                      callbackBase={callbackBaseQ.data}
+                    />
+                  ) : g.id === 'update' ? (
+                    <UpdateSection />
+                  ) : (
                     <>
-                      <span className="section-status">{dirty ? `${count} 项未保存` : '当前已是最新'}</span>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        data-testid={`settings-save-${g.id}`}
-                        onClick={() => void saveModule(g)}
-                        disabled={!dirty || saving}
-                      >
-                        {saving ? '保存中…' : '保存本模块'}
-                      </button>
+                      {g.keys.map((key) => {
+                        const opt = map[key];
+                        if (!opt) return null;
+                        return (
+                          <SettingRow
+                            key={key}
+                            label={
+                              <>
+                                {LABELS[key] ?? key}
+                                {opt.sensitive && (
+                                  <span className={`badge ${opt.configured ? 'badge-success' : 'badge-neutral'}`} style={{ marginLeft: 8 }}>
+                                    {opt.configured ? '已配置' : '未配置'}
+                                  </span>
+                                )}
+                              </>
+                            }
+                            description={HINTS[key]}
+                          >
+                            {control(opt)}
+                          </SettingRow>
+                        );
+                      })}
+                      {g.id === 'render' && (
+                        <p className="field-help">
+                          「消息持久化」决定消息是否写入历史并支持异步投递；「消息渲染页」只决定公开正文链接是否可访问，不影响投递结果与状态查询。保存后立即生效。
+                        </p>
+                      )}
                     </>
-                  ) : undefined
-                }
-              >
-                {errors[g.id] ? <div className="section-error">{errors[g.id]}</div> : null}
-                {g.id === 'oauth' ? (
-                  <OAuthProvidersForm
-                    value={draft['OAuth2Providers'] ?? '[]'}
-                    onChange={(v) => change('OAuth2Providers', v)}
-                    callbackBase={callbackBaseQ.data}
-                  />
-                ) : g.id === 'update' ? (
-                  <UpdateSection />
-                ) : (
-                  g.keys.map((key) => {
-                    const opt = map[key];
-                    if (!opt) return null;
-                    return (
-                      <SettingRow
-                        key={key}
-                        label={
-                          <>
-                            {LABELS[key] ?? key}
-                            {opt.sensitive && (
-                              <span className={`badge ${opt.configured ? 'badge-success' : 'badge-neutral'}`} style={{ marginLeft: 8 }}>
-                                {opt.configured ? '已配置' : '未配置'}
-                              </span>
-                            )}
-                          </>
-                        }
-                        description={HINTS[key]}
-                      >
-                        {control(opt)}
-                      </SettingRow>
-                    );
-                  })
-                )}
-              </SettingsSection>
-            );
-          })
-        )}
-      </SettingsLayout>
+                  )}
+                </SettingsSection>
+              );
+            })
+          )}
+        </SettingsLayout>
+      </div>
     </>
   );
 }

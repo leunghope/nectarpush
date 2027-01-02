@@ -236,9 +236,12 @@ class StaticContractTest(unittest.TestCase):
             "readlink /proc/1/exe",
             "/proc/1/status",
             "State.ExitCode",
-            "docker rm -f",
+            "np_lifecycle docker-plan entrypoint",
+            'docker run -d --label "np.run=$NP_RUN_ID"',
+            "docker stop -t -1",
         ):
             self.assertIn(needle, text)
+        self.assertNotIn("docker rm -f", text)
         self.assertNotRegex(text, r"(?m)^\s*--entrypoint\b")
         self.assertNotIn("--privileged", text)
         self.assertNotIn("chmod 777", text)

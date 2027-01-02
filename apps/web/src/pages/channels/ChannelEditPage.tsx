@@ -1,6 +1,6 @@
 import { ConfigControl, ChannelGuideBlock } from './ChannelFormFields';
 import { useBriefChannels } from '@/hooks/channels';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
@@ -33,7 +33,23 @@ const TO_MODE_LABEL: Record<string, string> = {
 
 export function ChannelEditPage() {
   const { id } = useParams<{ id: string }>();
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const isEdit = !!id;
+  const channelIdNum = Number(id);
+  // 记录当前正在查看的通道，用于丢弃切换通道后才返回的轮换结果。
+  const activeChannelRef = useRef(channelIdNum);
+  activeChannelRef.current = channelIdNum;
+  // 每次进入/切换通道（含 A → B → A）都会推进访问序号；旧访问发出的轮换响应一律丢弃。
+  const visitRef = useRef(0);
+  const lastRouteIdRef = useRef<string | undefined>(id);
+  if (lastRouteIdRef.current !== id) {
+    lastRouteIdRef.current = id;
+    visitRef.current += 1;
+  }
   useDocumentTitle(isEdit ? '编辑通道' : '新建通道');
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -56,15 +72,27 @@ export function ChannelEditPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [enabled, setEnabled] = useState(true);
-  const [token, setToken] = useState('');
+  // 手动输入的通道令牌按通道 ID 归属：切换通道后旧输入立即失效，既不会显示也不会被提交。
+  const [tokenDraft, setTokenDraft] = useState<{ channelId: string | undefined; value: string }>({
+    channelId: id,
+    value: '',
+  });
+  const token = tokenDraft.channelId === id ? tokenDraft.value : '';
+  const setToken = (value: string) => setTokenDraft({ channelId: id, value });
   // Q-07: channel-level tokens are shown exactly once (create / rotate).
   const [issuedToken, setIssuedToken] = useState<{ channelId: number; token: string } | null>(null);
+  const visibleIssuedToken = issuedToken && issuedToken.channelId === channelIdNum ? issuedToken : null;
   const [config, setConfig] = useState<Record<string, string>>({});
   const [testTo, setTestTo] = useState('');
   const [testResult, setTestResult] = useState<ChannelTestResultData | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const savingRef = useRef(false);
+  const [rotatingId, setRotatingId] = useState<number | null>(null);
+  const rotatingRef = useRef<number | null>(null);
   const [testing, setTesting] = useState(false);
+  const rotating = rotatingId === channelIdNum;
+  const anyRotating = rotatingId !== null;
 
   useEffect(() => {
     if (channelQ.data) {
@@ -77,11 +105,15 @@ export function ChannelEditPage() {
     }
   }, [channelQ.data]);
 
-  // A token is scoped to the channel that issued it; never show it after
-  // switching to another channel (or returning to a previous one).
+  // A token is scoped to the channel that issued it; never show it (or keep a
+  // manually typed one) after switching to another channel.
   useEffect(() => {
-    setIssuedToken((cur) => (cur && cur.channelId !== Number(id) ? null : cur));
-  }, [id]);
+    // 只清掉属于其他通道的草稿；切换后已经输入的新草稿保留。
+    setTokenDraft((cur) => (cur.channelId === id ? cur : { channelId: id, value: '' }));
+    setIssuedToken((cur) => (cur && cur.channelId !== channelIdNum ? null : cur));
+    setError('');
+    setTestResult(null);
+  }, [channelIdNum, id]);
 
   const descriptor = useMemo(() => types.find((t) => t.type === selectedType), [types, selectedType]);
   const fields: ConfigField[] = descriptor?.config_schema?.fields ?? [];
@@ -122,10 +154,13 @@ export function ChannelEditPage() {
     });
   }, [descriptor]);
 
-  function buildConfig(): Record<string, string> {
+  const latestSaveRef = useRef({ name, description, enabled, selectedType, config, fields, token });
+  latestSaveRef.current = { name, description, enabled, selectedType, config, fields, token };
+
+  function buildConfig(values: Record<string, string>, schema: ConfigField[]): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const f of fields) {
-      let v = config[f.key];
+    for (const f of schema) {
+      let v = values[f.key];
       if (v === undefined) v = f.default != null ? String(f.default) : '';
       if (f.secret && v === '******') v = '';
       out[f.key] = v;
@@ -134,46 +169,66 @@ export function ChannelEditPage() {
   }
 
   async function save() {
+    if (savingRef.current || busy || rotatingRef.current !== null || anyRotating) return;
+    const targetId = id;
+    const visit = visitRef.current;
+    const savedName = channelQ.data?.name;
+    if (isEdit && !savedName) return;
     setError('');
-    if (!isEdit && !selectedType) {
-      setError('请选择通道类型');
-      return;
-    }
-    if (!name.trim()) {
-      setError('请填写通道名称');
-      return;
-    }
-    if (name !== channelQ.data?.name && (name === '@all' || name.includes('|'))) {
-      setError('通道名不能为 @all 或包含 |');
-      return;
-    }
-    for (const f of fields) {
-      if (!f.required) continue;
-      const v = config[f.key];
-      if (f.secret) {
-        if (!isEdit && (!v || v === '******')) {
+    savingRef.current = true;
+    setBusy(true);
+    try {
+      if (isEdit && latestSaveRef.current.token) {
+        const ok = await confirm({
+          title: '替换通道令牌',
+          message: `将替换通道「${savedName}」的通道级令牌并保存配置。旧通道级令牌会立即失效，仍在使用旧值的调用方会收到 401。个人令牌和其他通道不受影响。`,
+          confirmText: '替换并保存',
+          cancelText: '取消',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      if (!mountedRef.current || lastRouteIdRef.current !== targetId || visitRef.current !== visit) return;
+      // 确认后再取得最新输入，随后固定本次请求的身份和值。
+      const draft = latestSaveRef.current;
+      const { name, description, enabled, selectedType, config, fields, token } = draft;
+      if (!isEdit && !selectedType) {
+        setError('请选择通道类型');
+        return;
+      }
+      if (!name.trim()) {
+        setError('请填写通道名称');
+        return;
+      }
+      if (name !== savedName && (name === '@all' || name.includes('|'))) {
+        setError('通道名不能为 @all 或包含 |');
+        return;
+      }
+      for (const f of fields) {
+        if (!f.required) continue;
+        const v = config[f.key];
+        if (f.secret) {
+          if (!isEdit && (!v || v === '******')) {
+            setError(`请填写 ${f.label}`);
+            return;
+          }
+        } else if (!v) {
           setError(`请填写 ${f.label}`);
           return;
         }
-      } else if (!v) {
-        setError(`请填写 ${f.label}`);
-        return;
       }
-    }
-    setBusy(true);
-    try {
       if (isEdit) {
         await call(api.PATCH('/api/channels/{id}', {
-          params: { path: { id: Number(id) } },
-          body: { status_only: false, name, description: description || undefined, enabled, config: buildConfig(), token: token || undefined },
+          params: { path: { id: Number(targetId) } },
+          body: { status_only: false, name, description: description || undefined, enabled, config: buildConfig(config, fields), token: token || undefined },
         }));
         toast.success('通道已更新');
         qc.invalidateQueries({ queryKey: ['channels'] });
-        qc.invalidateQueries({ queryKey: ['channel', id] });
-        navigate('/channels');
+        qc.invalidateQueries({ queryKey: ['channel', targetId] });
+        if (lastRouteIdRef.current === targetId && visitRef.current === visit) navigate('/channels');
       } else {
         const created = await call<ChannelCreated>(api.POST('/api/channels', {
-          body: { type: selectedType as ChannelType, name, description: description || undefined, enabled, config: buildConfig(), token: token || undefined },
+          body: { type: selectedType as ChannelType, name, description: description || undefined, enabled, config: buildConfig(config, fields), token: token || undefined },
         }));
         toast.success('通道已创建');
         if (created.access_token) setIssuedToken({ channelId: created.id, token: created.access_token });
@@ -181,47 +236,89 @@ export function ChannelEditPage() {
         navigate(`/channels/${created.id}/edit`, { replace: true });
       }
     } catch (err) {
-      setError(errMessage(err));
+      if (lastRouteIdRef.current === targetId && visitRef.current === visit) setError(errMessage(err));
     } finally {
+      savingRef.current = false;
       setBusy(false);
     }
   }
 
   async function testSend() {
+    if (testing || !channelQ.data) return;
+    const targetId = channelIdNum;
+    const visit = visitRef.current;
+    const savedName = channelQ.data.name;
+    const target = testTo;
     setTesting(true);
-    setTestResult(null);
     try {
+      const ok = await confirm({
+        title: '确认测试发送',
+        message: `将使用通道「${savedName}」已保存的配置进行测试，页面中未保存的配置不会用于本次测试。测试可能向外部接收目标真实发送消息。确认继续吗？`,
+        confirmText: '确认测试',
+        cancelText: '取消',
+      });
+      if (!ok || !mountedRef.current || activeChannelRef.current !== targetId || visitRef.current !== visit) return;
+      setTestResult(null);
       const res = await call<ChannelTestResultData>(api.POST('/api/channels/{id}/test', {
-        params: { path: { id: Number(id) } },
-        body: { to: testTo || undefined },
+        params: { path: { id: targetId } },
+        body: { to: target || undefined },
       }));
+      if (!mountedRef.current || activeChannelRef.current !== targetId || visitRef.current !== visit) return;
       setTestResult(res);
       if (res.success) toast.success('测试发送成功');
       else toast.error(res.message || '测试发送失败');
     } catch (err) {
-      toast.error(errMessage(err));
+      if (mountedRef.current && activeChannelRef.current === targetId && visitRef.current === visit) toast.error(errMessage(err));
     } finally {
-      setTesting(false);
+      if (mountedRef.current) setTesting(false);
     }
   }
 
   async function rotateToken() {
+    if (rotatingRef.current !== null || anyRotating || savingRef.current || busy) return;
+    const targetId = channelIdNum;
+    const visit = visitRef.current;
+    // 确认文案使用服务端已保存的通道名，不受未保存的草稿改名影响。
+    const savedName = channelQ.data?.name ?? '';
+    const target = savedName || '当前通道';
+    const draftRenamed = !!savedName && name.trim() !== '' && name.trim() !== savedName;
+    rotatingRef.current = targetId;
+    setRotatingId(targetId);
     try {
+      const ok = await confirm({
+        title: '重新生成通道令牌',
+        message: `将为通道「${target}」生成新的通道级令牌。旧通道级令牌会立即失效，仍在使用旧值的调用方会收到 401；个人令牌和其他通道不受影响。${draftRenamed ? '当前未保存的名称修改不会改变轮换目标。' : ''}`,
+        confirmText: '重新生成',
+        cancelText: '取消',
+        danger: true,
+      });
+      if (!ok || !mountedRef.current || activeChannelRef.current !== targetId || visitRef.current !== visit) return;
       const res = await call<ChannelTokenData>(api.POST('/api/channels/{id}/token', {
-        params: { path: { id: Number(id) } },
+        params: { path: { id: targetId } },
         body: {},
       }));
-      setIssuedToken({ channelId: Number(id), token: res.access_token });
+      if (!mountedRef.current || activeChannelRef.current !== targetId || visitRef.current !== visit) {
+        // 已离开过该通道（含 A → B → A）：丢弃明文，不污染当前页面，也不恢复旧明文或清空新草稿。
+        toast.success(`通道「${target}」的令牌已重新生成；由于切换过页面，本次不展示明文，如需明文请在该通道重新生成。`);
+        return;
+      }
+      setIssuedToken({ channelId: targetId, token: res.access_token });
       setToken('');
       toast.success('通道级令牌已重新生成');
     } catch (err) {
       toast.error(errMessage(err));
+    } finally {
+      if (rotatingRef.current === targetId) rotatingRef.current = null;
+      if (mountedRef.current) setRotatingId((cur) => (cur === targetId ? null : cur));
     }
   }
 
   async function remove() {
+    if (savingRef.current || rotatingRef.current !== null) return;
+    const targetId = channelIdNum;
+    const visit = visitRef.current;
     const ok = await confirm({ title: '删除通道', message: `确定删除通道「${name}」吗？此操作不可撤销。`, confirmText: '删除', danger: true });
-    if (!ok) return;
+    if (!ok || !mountedRef.current || activeChannelRef.current !== targetId || visitRef.current !== visit) return;
     try {
       await call(api.DELETE('/api/channels/{id}', { params: { path: { id: Number(id) } } }));
       toast.success('通道已删除');
@@ -345,7 +442,11 @@ export function ChannelEditPage() {
             label={f.label}
             // Checkbox groups and switches are not labelable form controls.
             htmlFor={f.type === 'multiselect' || f.type === 'boolean' ? undefined : `cfg-${f.key}`}
-            hint={f.help ?? undefined}
+            hint={
+              f.secret && isEdit
+                ? `${f.help ? `${f.help} · ` : ''}留空保持原值`
+                : f.help ?? undefined
+            }
             required={f.required}
           >
             <ConfigControl
@@ -363,21 +464,21 @@ export function ChannelEditPage() {
           <div className="form-row-inline">
             <input id="ch-token" className="input" value={token} onChange={(e) => setToken(e.target.value)} placeholder={isEdit ? '留空保持不变' : ''} />
             {isEdit && (
-              <button type="button" className="btn" onClick={rotateToken}>
-                重新生成
+              <button type="button" className="btn" onClick={rotateToken} disabled={anyRotating || busy}>
+                {rotating ? '生成中…' : '重新生成'}
               </button>
             )}
           </div>
           <p className="small muted" style={{ marginTop: 6 }}>
-            令牌仅在创建或重新生成时明文显示一次；列表与详情不再回显。
+            通道级令牌只作用于当前通道，与「个人设置」中的个人令牌互相独立。令牌仅在创建或重新生成时明文显示一次；列表与详情不再回显。
           </p>
         </Field>
 
-        {issuedToken && issuedToken.channelId === Number(id) && (
+        {visibleIssuedToken && (
           <Alert tone="success">
             <div className="row-inline" style={{ marginTop: 8 }}>
-              <code className="mono" data-testid="issued-token" style={{ wordBreak: 'break-all' }}>{issuedToken.token}</code>
-              <CopyButton value={issuedToken.token} />
+              <code className="mono" data-testid="issued-token" style={{ wordBreak: 'break-all' }}>{visibleIssuedToken.token}</code>
+              <CopyButton value={visibleIssuedToken.token} />
             </div>
             <p className="small muted" style={{ marginTop: 6 }}>请立即保存；关闭后无法再次查看，只能重新生成。</p>
             <div style={{ marginTop: 10 }}>
@@ -390,6 +491,7 @@ export function ChannelEditPage() {
           <input id="ch-desc" className="input" value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
 
+        <p className="field-help">测试使用已保存的通道配置，未保存的配置修改不会生效，可能真实发送消息。</p>
         <Field label="测试接收目标" htmlFor="ch-test-to" hint="TEST TO（可选）">
           <input id="ch-test-to" className="input" value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder="用于测试发送的接收目标，留空使用默认" />
         </Field>
@@ -420,7 +522,7 @@ export function ChannelEditPage() {
           <button className="btn" onClick={testSend} disabled={testing || !isEdit} title={isEdit ? undefined : '请先保存通道后再测试'}>
             {testing ? '测试中…' : '测试发送'}
           </button>
-          <button className="btn btn-primary" onClick={save} disabled={busy}>
+          <button className="btn btn-primary" onClick={save} disabled={busy || anyRotating}>
             {busy ? '保存中…' : '保存配置'}
           </button>
         </div>
@@ -433,11 +535,11 @@ export function ChannelEditPage() {
       <div className="panel-title">
         <div className="panel-title-copy">
           <h2>{testResult ? '测试结果' : '测试发送'}</h2>
-          <p>{testResult ? '上游返回与耗时' : '正在向接收目标发送…'}</p>
+          <p>{testResult ? '上游返回与耗时' : '请确认测试或等待测试结果'}</p>
         </div>
       </div>
       <div className="panel-body">
-        {testing && <Spinner label="正在测试" />}
+        {testing && <Spinner label="等待确认或测试结果" />}
         {testResult && (
           <div className="test-result">
             <Badge tone={testResult.success ? 'badge-success' : 'badge-danger'}>{testResult.success ? '成功' : '失败'}</Badge>

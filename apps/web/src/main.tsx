@@ -8,6 +8,7 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/pages.css';
 import './styles/extra.css';
+import './styles/polish.css';
 
 import { queryClient } from './api/queryClient';
 import { initTheme } from './stores/theme';

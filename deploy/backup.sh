@@ -12,7 +12,7 @@
 #
 # 用法：
 #   bash deploy/backup.sh -d /srv/nectarpush/data -o /var/backups/nectarpush -c nectarpush
-#   bash deploy/backup.sh -v nectarpush_data -o /var/backups/nectarpush -c nectarpush --image ghcr.io/leunghope/nectarpush:0.4.0
+#   bash deploy/backup.sh -v nectarpush_data -o /var/backups/nectarpush -c nectarpush --image ghcr.io/leunghope/nectarpush:0.5.0
 #   NP_DATA_DIR=/srv/nectarpush/data NP_BACKUP_ROOT=/var/backups/nectarpush bash deploy/backup.sh
 set -euo pipefail
 umask 077
@@ -224,12 +224,13 @@ docker_restart_container() {
 
 cleanup() {
   local rc=$?
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' HUP INT TERM
   if [[ "$RESTART_NEEDED" == "1" ]]; then
     RESTART_NEEDED=0
     if ! docker_restart_container; then
       echo "错误：备份异常退出后容器 $CONTAINER 未能重新启动，请人工检查" >&2
-      rc=1
+      if [[ $rc == 0 ]]; then rc=1; fi
     fi
   fi
   if [[ -n "$WORK" && -d "$WORK" ]]; then
@@ -238,6 +239,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -256,7 +258,7 @@ stop_container_if_needed() {
   case "$state" in
     true)
       RESTART_NEEDED=1
-      if ! docker stop -t 30 "$CONTAINER" >/dev/null; then
+      if ! docker stop -t -1 "$CONTAINER" >/dev/null; then
         die "停止容器失败：${CONTAINER}（请人工确认容器状态）"
       fi
       echo "已停止容器 $CONTAINER 以保证备份一致性" >&2

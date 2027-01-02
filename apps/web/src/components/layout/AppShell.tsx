@@ -8,7 +8,7 @@ import type { TextContentData, UserRole } from '@nectarpush/shared';
 import { Brand, ThemeToggle } from '@/components/ui/Brand';
 import { Icon, type IconName } from '@/components/ui/Icon';
 import { AccountMenu } from './AccountMenu';
-import { useSseContext } from './SseProvider';
+import { sseBannerText, useSseContext } from './SseProvider';
 
 type NavItem = { to: string; label: string; icon: IconName; end?: boolean; minRole?: UserRole };
 type NavGroup = { label: string; items: NavItem[] };
@@ -40,7 +40,7 @@ const NAV: NavGroup[] = [
     items: [
       { to: '/users', label: '用户管理', icon: 'users', minRole: 'admin' },
       { to: '/settings', label: '系统设置', icon: 'settings', minRole: 'root', end: true },
-      { to: '/settings/other', label: '其他设置', icon: 'inbox', minRole: 'admin' },
+      { to: '/settings/other', label: '其他设置', icon: 'inbox', minRole: 'root' },
     ],
   },
 ];
@@ -127,7 +127,7 @@ export function AppShell() {
     // Close any transient state on route change could go here.
   }, [location.pathname]);
 
-  const showReconnect = sseStatus !== 'open';
+  const reconnectBanner = sseBannerText(sseStatus);
 
   return (
     <div className="app">
@@ -185,11 +185,11 @@ export function AppShell() {
       </aside>
 
       <div className="main">
-        {showReconnect && (
-          <div className="sse-banner" role="status">
+        {reconnectBanner && (
+          <div className="sse-banner" role="status" data-sse-status={sseStatus}>
             <span className="dot" />
             <Icon name="refresh" className="icon" />
-            <span>实时连接已断开，正在自动重连…（恢复后将自动补拉最新消息）</span>
+            <span>{reconnectBanner}</span>
           </div>
         )}
         {announcement.content && (

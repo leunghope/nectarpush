@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
@@ -18,6 +18,10 @@ import { OAuthBindingSection } from './OAuthBindingSection';
 import { useMeSecurity } from './useMeSecurity';
 
 type TokenResult = { token: string };
+
+// 本次页面会话内已为哪个用户生成过个人令牌（只记录用户，不保存明文）。
+// 用于跨页面重入时仍要求确认：查询缓存里的旧 token_masked 可能早于本次生成。
+let issuedTokenUserId: number | null = null;
 
 export function MePage() {
   useDocumentTitle('个人设置');
@@ -44,11 +48,21 @@ export function MePage() {
   const [pwError, setPwError] = useState('');
 
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenError, setTokenError] = useState('');
+  const tokenBusyRef = useRef(false);
+  // 邮箱验证码/提示的编辑序号：只有提交后未再改动时才在成功回调里清理。
+  const emailEditSeqRef = useRef(0);
+  const submittedEmailSeqRef = useRef(-1);
 
   const hasPassword = securityQ.data?.has_password ?? true;
   const emailChangeRequiresCode = securityQ.data?.email_change_requires_code ?? false;
   const currentEmail = user?.email ?? '';
   const emailChanged = email.trim() !== currentEmail;
+  const profileDirty =
+    username !== (user?.username ?? '') ||
+    displayName !== (user?.display_name ?? '') ||
+    email !== (user?.email ?? '');
 
   useEffect(() => {
     if (emailCooldown <= 0) return;
@@ -79,6 +93,19 @@ export function MePage() {
     queryFn: () => call<PushSettingsData>(api.GET('/api/me/push')),
   });
   const tokenMasked = pushQ.data?.token_masked;
+  // 令牌状态只有读取成功后才能判断：失败时不能假定"尚未生成"而绕过确认。
+  const tokenState: 'loading' | 'error' | 'ready' = pushQ.isError
+    ? 'error'
+    : pushQ.data === undefined
+      ? 'loading'
+      : 'ready';
+  const issuedThisSession = user?.id != null && issuedTokenUserId === user.id;
+  const tokenExists = !!newToken || !!tokenMasked || issuedThisSession;
+  // 只有「已确认不存在令牌」或「已知存在令牌（含本次刚生成）」时才允许点击；
+  // 刷新中且无法确认是否存在令牌时禁用，避免用旧缓存误判为尚未生成。
+  const tokenTrusted = tokenState === 'ready' && !pushQ.isFetching;
+  const tokenRefreshing = tokenState === 'ready' && pushQ.isFetching;
+  const canIssueToken = tokenState === 'ready' && (tokenTrusted || tokenExists);
 
   const profileMut = useMutation({
     mutationFn: (body: {
@@ -87,10 +114,22 @@ export function MePage() {
       email?: string;
       email_code?: string;
     }) => call<User>(api.PATCH('/api/me', { body })),
-    onSuccess: (u) => {
+    onSuccess: (u, body) => {
       patchUser(u);
-      setEmailCode('');
-      setEmailNotice('');
+      // 只把「等待响应期间未再改动」的字段同步为服务器值；期间的新输入保留并保持未保存。
+      const sentUsername = body.username ?? u.username;
+      const sentDisplayName = body.display_name ?? u.display_name ?? '';
+      setUsername((cur) => (cur === sentUsername ? u.username : cur));
+      setDisplayName((cur) => (cur === sentDisplayName ? (u.display_name ?? '') : cur));
+      if (body.email !== undefined) {
+        const sentEmail = body.email;
+        setEmail((cur) => (cur === sentEmail ? (u.email ?? '') : cur));
+        // 只有本次提交包含邮箱变更、且提交后未再改动邮箱验证信息时才清理。
+        if (emailEditSeqRef.current === submittedEmailSeqRef.current) {
+          setEmailCode('');
+          setEmailNotice('');
+        }
+      }
       qc.invalidateQueries({ queryKey: ['me-security'] });
       qc.invalidateQueries({ queryKey: ['channels'] });
       toast.success('账户信息已更新');
@@ -114,6 +153,7 @@ export function MePage() {
 
   function submitProfile(e: FormEvent) {
     e.preventDefault();
+    if (profileMut.isPending) return;
     setProfileError('');
     if (!username.trim()) {
       setProfileError('请填写用户名');
@@ -128,9 +168,11 @@ export function MePage() {
       setProfileError('正在加载安全设置，请稍后重试');
       return;
     }
+    const nextUsername = username.trim();
+    const nextDisplayName = displayName.trim();
     const body: { username?: string; display_name?: string; email?: string; email_code?: string } = {
-      username: username.trim(),
-      display_name: displayName.trim(),
+      username: nextUsername,
+      display_name: nextDisplayName,
     };
     if (emailChanged) {
       body.email = nextEmail;
@@ -142,6 +184,11 @@ export function MePage() {
         body.email_code = emailCode.trim();
       }
     }
+    // 提交前先把本地输入规范化成实际发送的值，便于成功回调区分"未再改动"与"期间继续编辑"。
+    if (nextUsername !== username) setUsername(nextUsername);
+    if (nextDisplayName !== displayName) setDisplayName(nextDisplayName);
+    if (nextEmail !== email) setEmail(nextEmail);
+    submittedEmailSeqRef.current = emailEditSeqRef.current;
     profileMut.mutate(body);
   }
 
@@ -155,6 +202,7 @@ export function MePage() {
         api.POST('/api/me/email/verification', { body: { email: nextEmail } }),
       );
       setEmailNotice(res.message);
+      emailEditSeqRef.current += 1;
       if (res.sent) {
         setEmailCooldown(60);
         toast.success(res.message);
@@ -168,6 +216,7 @@ export function MePage() {
 
   function submitPassword(e: FormEvent) {
     e.preventDefault();
+    if (passwordMut.isPending) return;
     setPwError('');
     if (hasPassword && !oldPassword) {
       setPwError('请填写当前密码');
@@ -189,13 +238,35 @@ export function MePage() {
   }
 
   async function issueToken() {
+    if (tokenBusyRef.current) return;
+    // 状态未知（加载中或读取失败）或刷新中无法确认时禁止发送请求，避免误使旧令牌失效。
+    if (!canIssueToken) return;
+    tokenBusyRef.current = true;
+    setTokenError('');
+    setTokenBusy(true);
     try {
+      if (tokenExists) {
+        const ok = await confirm({
+          title: '重新生成个人令牌',
+          message:
+            '重新生成后，当前个人令牌会立即失效。仍在使用旧令牌的调用方（脚本、外部推送等）会收到 401 INVALID_TOKEN，需要改用新令牌。通道级令牌不受影响。',
+          confirmText: '重新生成',
+          cancelText: '取消',
+          danger: true,
+        });
+        if (!ok) return;
+      }
       const res = await call<TokenResult>(api.POST('/api/me/token'));
       setNewToken(res.token);
+      issuedTokenUserId = user?.id ?? null;
       toast.success('新 Token 已生成，请立即复制保存');
       qc.invalidateQueries({ queryKey: ['me-push'] });
     } catch (err) {
+      setTokenError(errMessage(err));
       toast.error(errMessage(err));
+    } finally {
+      tokenBusyRef.current = false;
+      setTokenBusy(false);
     }
   }
 
@@ -240,6 +311,7 @@ export function MePage() {
                   setEmailNotice('');
                   setEmailCooldown(0);
                   setProfileError('');
+                  emailEditSeqRef.current += 1;
                 }}
               />
               {emailChanged && email.trim() && securityQ.data && !emailChangeRequiresCode && (
@@ -261,7 +333,10 @@ export function MePage() {
                       maxLength={6}
                       placeholder="6 位验证码"
                       value={emailCode}
-                      onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      onChange={(e) => {
+                        setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                        emailEditSeqRef.current += 1;
+                      }}
                     />
                     <button
                       type="button"
@@ -280,10 +355,10 @@ export function MePage() {
               <input id="me-display" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
             </Field>
             <div className="section-actions">
-              <button className="btn btn-primary" type="submit" disabled={profileMut.isPending}>
+              <button className="btn btn-primary" type="submit" disabled={profileMut.isPending || !profileDirty}>
                 {profileMut.isPending ? '保存中…' : '保存资料'}
               </button>
-              <span className="saved-note">未保存更改</span>
+              {profileDirty && <span className="saved-note">未保存更改</span>}
             </div>
           </form>
         </SettingsSection>
@@ -323,15 +398,60 @@ export function MePage() {
           />
         </SettingsSection>
 
-        <SettingsSection id="token" title="API Token" description="用于调用推送 API；生成后请立即保存">
-          <div className="token-value">
-            <span className="mono">{newToken ?? tokenMasked ?? '尚未生成'}</span>
-            {(newToken || tokenMasked) && <CopyButton value={newToken ?? tokenMasked ?? ''} showLabel={false} className="icon-btn" />}
-          </div>
-          {newToken && <Alert tone="warning">新 Token 仅显示这一次，离开本页后将无法再次查看。</Alert>}
+        <SettingsSection id="token" title="API Token" description="用于调用推送 API；只有新生成的令牌会显示明文">
+          {tokenError && <Alert tone="error">{tokenError}</Alert>}
+          {tokenState === 'error' && (
+            <Alert tone="error">令牌状态读取失败：{errMessage(pushQ.error)}</Alert>
+          )}
+          {newToken ? (
+            <div className="token-value">
+              <span className="mono" data-testid="new-token">{newToken}</span>
+              <CopyButton value={newToken} showLabel={false} className="icon-btn" />
+            </div>
+          ) : tokenState === 'loading' ? (
+            <p className="saved-note">正在读取令牌状态…</p>
+          ) : tokenState === 'error' ? null : tokenMasked ? (
+            <div className="token-value">
+              <span className="mono" data-testid="masked-token">{tokenMasked}</span>
+              <span className="badge badge-neutral">已掩码</span>
+            </div>
+          ) : tokenRefreshing || tokenExists ? (
+            <p className="saved-note">正在读取令牌状态…</p>
+          ) : (
+            <div className="token-value"><span className="muted-text">尚未生成</span></div>
+          )}
+          {newToken && <Alert tone="warning">新 Token 仅显示这一次，离开本页后将无法再次查看，请立即复制保存。</Alert>}
+          {!newToken && tokenState === 'ready' && tokenMasked && (
+            <p className="field-help">掩码仅用于识别当前令牌，不能复制或恢复明文；如需明文请重新生成。</p>
+          )}
+          {tokenState === 'error' && (
+            <p className="field-help">
+              读取成功前无法判断是否已有令牌，因此已禁止生成或重新生成，避免误使现有令牌失效。请先重新读取状态。
+            </p>
+          )}
+          {tokenRefreshing && (
+            <p className="field-help">
+              正在刷新令牌状态…
+              {tokenExists ? '' : '刷新完成前无法确认是否已生成令牌，因此暂不能生成。'}
+            </p>
+          )}
           <div className="section-actions">
-            <button className="btn btn-primary" onClick={issueToken}>生成新 Token</button>
-            <button className="btn btn-ghost" disabled title="后端暂未提供批量撤销接口，重新生成会使旧 Token 立即失效">撤销全部 Token</button>
+            <button
+              className="btn btn-primary"
+              onClick={issueToken}
+              disabled={tokenBusy || !canIssueToken}
+            >
+              {tokenBusy ? '生成中…' : tokenExists ? '重新生成 Token' : '生成新 Token'}
+            </button>
+            {tokenState === 'error' && (
+              <button
+                className="btn btn-ghost"
+                onClick={() => void pushQ.refetch()}
+                disabled={pushQ.isFetching}
+              >
+                {pushQ.isFetching ? '重新读取中…' : '重新读取令牌状态'}
+              </button>
+            )}
           </div>
         </SettingsSection>
 

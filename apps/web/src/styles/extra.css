@@ -1,31 +1,6 @@
 /* App-specific additions on top of the ported Quiet Precision design system.
    Everything here resolves through tokens (CSS variables) — no raw colors. */
 
-/* Toast stack (bottom-right, matches .toast styling). */
-.toast-stack {
-  position: fixed;
-  right: 22px;
-  bottom: 22px;
-  z-index: 120;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-end;
-  pointer-events: none;
-}
-.toast-stack .toast {
-  position: static;
-  transform: translateY(8px);
-  opacity: 0;
-}
-.toast-stack .toast.show {
-  opacity: 1;
-  transform: translateY(0);
-}
-.toast.toast-error .dot { background: var(--danger); }
-.toast.toast-info .dot { background: var(--info); }
-.toast.toast-warning .dot { background: var(--warning); }
-
 /* SSE reconnect banner under the topbar. */
 .sse-banner {
   display: flex;
@@ -141,6 +116,13 @@
 /* Field error label */
 .field-label .req { color: var(--danger); margin-left: 2px; }
 
+/* Title cell link in the messages table (same ink hierarchy as <strong>). */
+.data-table .title-link { color: var(--ink); font-size: 12.5px; font-weight: 600; }
+.data-table .title-link:hover { color: var(--accent-ink); text-decoration: underline; }
+
+/* Locked composer controls while a send request is in flight. */
+.seg button:disabled { opacity: 0.55; cursor: not-allowed; }
+
 /* External anchor styled as button */
 a.btn { text-decoration: none; }
 
@@ -205,9 +187,6 @@ a.btn { text-decoration: none; }
   border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--surface);
 }
-
-/* ---------- Toast variants: success dot already default ---------- */
-.toast.toast-success .dot { background: var(--success); }
 
 /* ---------- stat cards used on workbench signal bar ---------- */
 .signal-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 0; }
@@ -387,28 +366,48 @@ a.btn { text-decoration: none; }
 
 /* Toasts: top-right, above the page content, with a colored rail */
 .toast-stack {
-  top: calc(var(--topbar-height, 56px) + 14px);
+  position: fixed;
+  top: calc(var(--topbar-height, 58px) + 14px);
   bottom: auto;
   right: 20px;
-  gap: 9px;
   z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  align-items: flex-end;
+  pointer-events: none;
 }
+.toast-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.toast-group:not(:empty) + .toast-group:not(:empty) { margin-top: 9px; }
 .toast-stack .toast {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   min-width: 280px;
   max-width: min(420px, calc(100vw - 40px));
   padding: 11px 12px 11px 14px;
   border: 1px solid var(--line-strong);
   border-left-width: 3px;
   border-radius: var(--radius-sm);
+  color: var(--ink);
   background: var(--raised);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
   font-size: 12.5px;
   font-weight: 500;
+  opacity: 0;
   transform: translateX(12px);
+  pointer-events: auto;
+  transition: opacity 160ms ease, transform 160ms ease;
   animation: toast-in 0.18s ease-out forwards;
 }
-.toast-stack .toast.show { transform: none; opacity: 1; }
+.toast-stack .toast.show { transform: none; opacity: 1; pointer-events: auto; }
 .toast-stack .toast .dot { display: none; }
 .toast-stack .toast > span:not(.dot) { flex: 1; min-width: 0; line-height: 1.5; }
 .toast-stack .toast .icon { flex: none; }
@@ -426,6 +425,7 @@ a.btn { text-decoration: none; }
 }
 @media (max-width: 640px) {
   .toast-stack { top: 12px; right: 12px; left: 12px; align-items: stretch; }
+  .toast-group { align-items: stretch; }
   .toast-stack .toast { max-width: none; min-width: 0; }
 }
 

@@ -11,6 +11,7 @@ import { PageHead, Alert, SkeletonRows } from '@/components/ui/Feedback';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Icon } from '@/components/ui/Icon';
 import { SettingsLayout, SettingsSection, SettingRow, type SettingsNavItem } from '@/components/layout/SettingsLayout';
+import { messageStatusCommand } from './pushExamples';
 
 const SECTIONS: SettingsNavItem[] = [
   { id: 'channel', label: '默认通道' },
@@ -20,12 +21,20 @@ const SECTIONS: SettingsNavItem[] = [
 ];
 
 const PARAMS: Array<[string, string, string, string]> = [
-  ['channel', 'string', '否', '目标通道名称；留空则使用默认通道'],
+  ['channel', 'string', '否', '目标通道名称；留空时依次使用个人默认通道、内置 email 通道'],
   ['title', 'string', '否', '消息标题'],
-  ['content', 'string', '否', '消息正文，支持 Markdown'],
-  ['to', 'string', '否', '接收目标（依赖通道能力）'],
+  ['description', 'string', '否', '纯文本正文；别名 short'],
+  ['content', 'string', '否', '长文 / Markdown 源；别名 desp'],
+  ['url', 'string', '否', '点击跳转链接'],
+  [
+    'to',
+    'string',
+    '否',
+    '接收目标：通道名 / a|b 多目标 / @all 广播全部启用通道；目标通道解析为 email 且值为邮箱地址时作为收件人',
+  ],
   ['render_mode', 'string', '否', 'markdown / code / raw'],
-  ['async', 'boolean', '否', '异步投递，立即返回 messageId'],
+  ['async', 'string', '否', '仅字符串 "true" 表示异步投递；需要消息持久化权限'],
+  ['token', 'string', '条件', '推送令牌（个人令牌或目标通道令牌）；也可放 Authorization: Bearer'],
 ];
 
 export function PushSettingsPage() {
@@ -54,10 +63,13 @@ export function PushSettingsPage() {
   }
 
   const quickStart = data?.examples?.curl ?? data?.examples?.[Object.keys(data?.examples ?? {})[0] ?? ''] ?? '';
-  const statusExample =
-    data?.examples?.status ??
-    `curl "${data?.push_endpoint ?? ''}/api/messages/{messageId}" \\
-  -H "Content-Type: application/json"`;
+  const statusExample = data
+    ? messageStatusCommand({
+        pushEndpoint: data.push_endpoint,
+        username: data.username,
+        examples: data.examples,
+      })
+    : '';
 
   return (
     <>
@@ -70,7 +82,7 @@ export function PushSettingsPage() {
         ) : (
           <>
             <SettingsSection id="channel" title="默认通道" description="未显式指定 channel 时，消息将投递到该通道">
-              <SettingRow label="推送通道" description="留空则使用内置通道">
+              <SettingRow label="推送通道" description="留空时依次使用个人默认通道、内置 email 通道">
                 {editingDefault ? (
                   <div className="row-gap">
                     <select className="select" value={defaultChannel} onChange={(e) => setDefaultChannel(e.target.value)}>
@@ -120,6 +132,17 @@ export function PushSettingsPage() {
                 {quickStart && <CopyButton value={quickStart} />}
               </div>
               <pre className="code-block">{quickStart || '暂无示例'}</pre>
+              <p className="field-help">
+                示例中的 <code className="mono">&lt;你的令牌&gt;</code> 是占位符，请替换为「个人设置 → API Token」生成的令牌；示例不包含真实凭据。
+              </p>
+              <p className="field-help">
+                <strong>异步投递：</strong>外部推送接口只接受字符串 <code className="mono">&quot;true&quot;</code>（控制台发送接口使用布尔值）。
+                异步依赖消息持久化：个人权限「保存消息正文」与站点设置「消息持久化」同时开启才可用，否则返回 422 ASYNC_NOT_ALLOWED。
+              </p>
+              <p className="field-help">
+                请求被受理（<code className="mono">async_pending</code>）只代表已进入投递队列，不代表已经送达；未开启持久化时同步消息返回{' '}
+                <code className="mono">uuid: &quot;unsaved&quot;</code>，不会保存历史，也无法查询状态。
+              </p>
             </SettingsSection>
 
             <SettingsSection id="params" title="参数说明" description="推送接口的请求体字段">
@@ -145,14 +168,26 @@ export function PushSettingsPage() {
                   </tbody>
                 </table>
               </div>
+              <p className="field-help">
+                目标通道解析顺序：显式 <code className="mono">channel</code> → 个人默认通道 → 内置 email 通道。
+                目标通道为 email 且 <code className="mono">to</code> 是邮箱地址时，该地址作为收件人；向非本人邮箱发送需要管理员授予「向他人邮箱发送」权限，否则返回 403。
+              </p>
             </SettingsSection>
 
-            <SettingsSection id="status" title="查询推送状态" description="使用返回的 messageId 轮询异步回执">
+            <SettingsSection id="status" title="查询推送状态" description="使用返回的 data.uuid 查询投递状态">
               <div className="code-head">
                 <span className="field-label">curl</span>
-                <CopyButton value={statusExample} />
+                {statusExample && <CopyButton value={statusExample} />}
               </div>
-              <pre className="code-block">{statusExample}</pre>
+              <pre className="code-block">{statusExample || '暂无示例'}</pre>
+              <p className="field-help">
+                把 <code className="mono">{'{uuid}'}</code> 替换为响应里的 <code className="mono">data.uuid</code>（32 位十六进制）。
+                状态接口是公开的，无需令牌，也不受「消息渲染页」开关影响。
+              </p>
+              <p className="field-help">
+                控制台详情使用内部数字 ID（<code className="mono">{'/messages/{id}'}</code>），不能用于状态查询；
+                <code className="mono">{'GET /api/messages/{uuid}'}</code> 是公开正文接口，不能代替状态查询。
+              </p>
             </SettingsSection>
           </>
         )}

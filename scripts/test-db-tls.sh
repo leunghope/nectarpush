@@ -16,7 +16,8 @@
 #      runs TestRuntimeLeastPrivilege with 4 NP_RUNTIME_* variables, and proves
 #      the boundary against the real servers.
 #
-# Usage: scripts/test-db-tls.sh [--runtime] [--env-out FILE]
+# Usage: scripts/test-db-tls.sh [--runtime | --verify-local] [--env-out FILE]
+#   --verify-local   run all three engines inside this disposable fixture.
 #   --runtime      also create runtime databases/users and run runtime tests.
 #   --env-out FILE write a sourceable export file (mode 600) once the fixtures
 #                  are ready and before go test runs. It contains
@@ -28,8 +29,8 @@
 #                  example to feed NP_VERIFY_REAL_DB=1 scripts/verify.sh.
 #   -h, --help     show this help.
 #
-# Logs, certificates, SQL templates and instance data directories are kept
-# under /tmp/np2-dbconn/tls-XXXXXX (override with NP_DB_TLS_LOG_DIR). The run
+# Private keys and instance data live only inside the managed task. Redacted
+# evidence is archived in NP_DB_TLS_LOG_DIR or NP_RUN_EVIDENCE. The run
 # directory is created with mode 700 and umask 077; logs are mode 600.
 #
 # Requirements: go, openssl, local MySQL 8.4 at NP_MYSQL_BASE (default
@@ -39,8 +40,8 @@
 # Exit codes: 0 tests passed; 1 setup or test failure; 2 missing prerequisite,
 # invalid usage, or fixture port already in use.
 #
-# NP_TLS_KEEP=1 leaves all started instances running on every exit path,
-# including setup/test failures; the run directory and logs are kept either way.
+# NP_TLS_KEEP=1 hands successful fixtures to an enclosing managed task only.
+# Failure and cancellation always request graceful shutdown.
 #
 # Credentials: each run generates fresh random passwords for np_tls, np_admin
 # and np_runtime with `openssl rand -hex 24`; nothing is hard-coded. Passwords
@@ -64,10 +65,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/lifecycle.sh"
+if [[ "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+  if [[ "${NP_TLS_KEEP:-0}" == 1 && -z "${NP_RUN_ID:-}" ]]; then
+    echo "NP_TLS_KEEP=1 requires an enclosing lifecycle.py run or CI job" >&2
+    exit 2
+  fi
+  np_enter tls "$@"
+fi
 MODE="tls"
+VERIFY_LOCAL=0
 ENV_OUT="${NP_TLS_ENV_OUT:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --verify-local)
+      MODE="runtime"
+      VERIFY_LOCAL=1
+      ;;
     --runtime)
       MODE="runtime"
       ;;
@@ -91,13 +105,17 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "ERROR: unknown argument: $1 (supported: --runtime, --env-out FILE, --help)" >&2
+      echo "ERROR: unknown argument: $1 (supported: --runtime, --verify-local, --env-out FILE, --help)" >&2
       exit 2
       ;;
   esac
   shift
 done
 
+if [[ "$VERIFY_LOCAL" == 1 && ( -n "$ENV_OUT" || "${NP_TLS_KEEP:-0}" != 0 ) ]]; then
+  echo "--verify-local owns all credentials and instances; omit --env-out and NP_TLS_KEEP" >&2
+  exit 2
+fi
 ENV_OUT_PATH=""
 if [[ -n "$ENV_OUT" ]]; then
   case "$ENV_OUT" in
@@ -125,8 +143,8 @@ if [[ -n "$ENV_OUT" ]]; then
   fi
   ENV_OUT_DIR="$(cd "$ENV_OUT_DIR_RAW" && pwd)"
   ENV_OUT_PATH="$ENV_OUT_DIR/$ENV_OUT_BASE"
-  if [[ -d "$ENV_OUT_PATH" ]]; then
-    echo "ERROR: --env-out / NP_TLS_ENV_OUT is a directory: $ENV_OUT_PATH" >&2
+  if [[ -e "$ENV_OUT_PATH" || -L "$ENV_OUT_PATH" ]]; then
+    echo "ERROR: --env-out / NP_TLS_ENV_OUT already exists: $ENV_OUT_PATH" >&2
     exit 2
   fi
   if [[ ! -w "$ENV_OUT_DIR" ]]; then
@@ -160,21 +178,28 @@ PG_INITDB="$PG_BASE/bin/initdb"
 PSQL="$PG_BASE/bin/psql"
 PG_ISREADY="$PG_BASE/bin/pg_isready"
 
-LOG_ROOT="${NP_DB_TLS_LOG_DIR:-/tmp/np2-dbconn}"
+LOG_ROOT="${NP_DB_TLS_LOG_DIR:-$NP_RUN_EVIDENCE}"
 mkdir -p "$LOG_ROOT"
-RUN_DIR="$(mktemp -d "${LOG_ROOT}/tls-XXXXXX")"
+RUN_DIR="$(mktemp -d "$NP_RUN_WORK/tls-XXXXXX")"
 CERTS="$RUN_DIR/certs"
 mkdir -p "$CERTS"
-export GOCACHE="${GOCACHE:-${LOG_ROOT}/gocache}"
+export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
 export NP_TLS_WORKDIR="$RUN_DIR"
 KEEP="${NP_TLS_KEEP:-0}"
 
-MYSQL_TLS_PORT="${NP_TLS_MYSQL_PORT:-33221}"
-MYSQL_PLAIN_PORT="${NP_TLS_MYSQL_PLAIN_PORT:-33222}"
-PG_TLS_PORT="${NP_TLS_PG_PORT:-55321}"
-PG_PLAIN_PORT="${NP_TLS_PG_PLAIN_PORT:-55322}"
-RUNTIME_MYSQL_PORT="${NP_RUNTIME_MYSQL_PORT:-33223}"
-RUNTIME_PG_PORT="${NP_RUNTIME_POSTGRES_PORT:-55323}"
+read -r mt mp pt pp mr pr <<< "$(python3 -B -c '
+import socket
+sockets = [socket.socket() for _ in range(6)]
+for sock in sockets:
+    sock.bind(("127.0.0.1", 0))
+print(*(sock.getsockname()[1] for sock in sockets))
+')"
+MYSQL_TLS_PORT="${NP_TLS_MYSQL_PORT:-$mt}"
+MYSQL_PLAIN_PORT="${NP_TLS_MYSQL_PLAIN_PORT:-$mp}"
+PG_TLS_PORT="${NP_TLS_PG_PORT:-$pt}"
+PG_PLAIN_PORT="${NP_TLS_PG_PLAIN_PORT:-$pp}"
+RUNTIME_MYSQL_PORT="${NP_RUNTIME_MYSQL_PORT:-$mr}"
+RUNTIME_PG_PORT="${NP_RUNTIME_POSTGRES_PORT:-$pr}"
 
 MYSQL_TLS_DIR="$RUN_DIR/mysql-tls"
 MYSQL_PLAIN_DIR="$RUN_DIR/mysql-plain"
@@ -183,62 +208,44 @@ PG_TLS_DIR="$RUN_DIR/pg-tls"
 PG_PLAIN_DIR="$RUN_DIR/pg-plain"
 PG_RUNTIME_DIR="$RUN_DIR/pg-runtime"
 
-MYSQL_STARTED=()
-PG_STARTED=()
+SERVERS=()
 TEE_PID=""
-
-stop_mysql_dir() {
-  local dir="$1"
-  local pid=""
-  if [[ -f "$dir/mysqld.pid" ]]; then
-    pid="$(cat "$dir/mysqld.pid" 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      "$MYSQLADMIN" --no-defaults -uroot --socket="$dir/mysql.sock" shutdown >/dev/null 2>&1 || true
-      local i
-      for i in $(seq 1 50); do
-        if ! kill -0 "$pid" 2>/dev/null; then
-          break
-        fi
-        sleep 0.2
-      done
-      if kill -0 "$pid" 2>/dev/null; then
-        kill "$pid" 2>/dev/null || true
-      fi
-    fi
-  fi
+archive_tls() {
+  local dest="$LOG_ROOT/${RUN_DIR##*/}" file
+  [[ "$dest" != "$RUN_DIR" ]] || return 0
+  mkdir -m 700 "$dest" || return 1
+  for file in "$RUN_DIR"/*.sql "$RUN_DIR"/*.log "$RUN_DIR"/*/setup.log; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    local rel="${file#"$RUN_DIR"/}"
+    mkdir -p "$dest/$(dirname "$rel")" || return 1
+    redact_stream < "$file" > "$dest/$rel" || return 1
+  done
 }
 
 cleanup() {
-  local rc=$?
-  trap - EXIT INT TERM
-  if [[ "$KEEP" == "1" ]]; then
-    echo "[cleanup] NP_TLS_KEEP=1: leaving instances running; run dir: $RUN_DIR"
-  else
-    if [[ ${#MYSQL_STARTED[@]} -gt 0 ]]; then
-      local dir
-      for dir in "${MYSQL_STARTED[@]}"; do
-        stop_mysql_dir "$dir"
-      done
-    fi
-    if [[ ${#PG_STARTED[@]} -gt 0 ]]; then
-      local pgdir
-      for pgdir in "${PG_STARTED[@]}"; do
-        if [[ -f "$pgdir/postmaster.pid" ]]; then
-          "$PG_CTL" -D "$pgdir" -m fast stop >/dev/null 2>&1 || true
-        fi
-      done
-    fi
-    echo "[cleanup] instances stopped; artifacts kept: $RUN_DIR"
-  fi
+  local rc=$? pid failed=0
+  trap - EXIT
+  trap '' HUP INT TERM
   if [[ -n "$TEE_PID" ]]; then
-    # Close the FIFO writers (stdout/stderr) so tee sees EOF and flushes the
-    # completed log before this process exits.
-    exec 1>&- 2>&-
-    wait "$TEE_PID" 2>/dev/null || true
+    exec 1>&3 2>&3 3>&-
+    wait "$TEE_PID" || failed=1
+    archive_tls || failed=1
   fi
+  if [[ "$KEEP" == 1 && $rc == 0 && $failed == 0 ]]; then
+    echo "[cleanup] handing instances to run $NP_RUN_ID"
+  else
+    if [[ ${#SERVERS[@]} -gt 0 ]]; then
+      for pid in "${SERVERS[@]}"; do
+        np_lifecycle stop "$pid" || failed=1
+      done
+    fi
+    if [[ $failed == 0 ]]; then echo "[cleanup] instances stopped"; fi
+  fi
+  if [[ $rc == 0 && $failed != 0 ]]; then rc=73; fi
   exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+np_exit_signals
 
 write_env_file() {
   local out="$1"
@@ -357,7 +364,7 @@ LOG_PIPE="$RUN_DIR/run.pipe"
 mkfifo "$LOG_PIPE"
 redact_stream < "$LOG_PIPE" | tee "$RUN_DIR/run.log" &
 TEE_PID=$!
-exec > "$LOG_PIPE" 2>&1
+exec 3>&1 > "$LOG_PIPE" 2>&1
 
 echo "== NectarPush DB TLS / runtime least-privilege fixture =="
 echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -535,7 +542,8 @@ start_mysql() {
     tail -30 "$dir/init.log" 2>/dev/null | redact_stream >&2 || true
     exit 1
   fi
-  MYSQL_STARTED+=("$dir")
+  local intent
+  intent=$(np_lifecycle intent mysql "$port") || exit 73
   if [[ "$mode" == "tls" ]]; then
     nohup "$MYSQLD" --no-defaults --basedir="$MYSQL_BASE" --datadir="$datadir" \
       --port="$port" --socket="$dir/mysql.sock" --bind-address=127.0.0.1 \
@@ -549,6 +557,13 @@ start_mysql() {
       --port="$port" --socket="$dir/mysql.sock" --bind-address=127.0.0.1 \
       --mysqlx=0 --pid-file="$dir/mysqld.pid" --log-error="$dir/error.log" \
       --tls-version= > "$dir/stdout.log" 2>&1 &
+  fi
+  local pid=$!
+  SERVERS+=("$pid")
+  if ! np_lifecycle track mysql "$pid" "$port" --intent "$intent"; then
+    np_lifecycle intent-close "$intent" --reason start-failed >/dev/null 2>&1 || true
+    echo "ERROR: [$name] lifecycle track failed for MySQL pid $pid" >&2
+    exit 73
   fi
   wait_mysql_ready "$name" "$dir"
   echo "[$name] READY 127.0.0.1:$port socket=$dir/mysql.sock mode=$mode"
@@ -624,12 +639,22 @@ local   all       all                 trust
 host    all       all   127.0.0.1/32  scram-sha-256
 EOF
   fi
-  PG_STARTED+=("$datadir")
+  local intent
+  intent=$(np_lifecycle intent postgres "$port") || exit 73
   if ! "$PG_CTL" -D "$datadir" -l "$dir/postgres.log" -o "-p $port" start > "$dir/pgctl.log" 2>&1; then
     echo "ERROR: [$name] pg_ctl start failed" >&2
     redact_stream < "$dir/pgctl.log" >&2 || true
     tail -30 "$dir/postgres.log" 2>/dev/null | redact_stream >&2 || true
+    np_lifecycle intent-close "$intent" --reason start-failed >/dev/null 2>&1 || true
     exit 1
+  fi
+  local pid
+  pid="$(head -n 1 "$datadir/postmaster.pid")"
+  SERVERS+=("$pid")
+  if ! np_lifecycle track postgres "$pid" "$port" --intent "$intent"; then
+    np_lifecycle intent-close "$intent" --reason start-failed >/dev/null 2>&1 || true
+    echo "ERROR: [$name] lifecycle track failed for PostgreSQL pid $pid" >&2
+    exit 73
   fi
   local i
   for i in $(seq 1 120); do
@@ -1003,9 +1028,24 @@ echo "PASS: TLS integration tests passed (mode=$MODE)"
 if [[ "$MODE" == "runtime" ]]; then
   echo "PASS: runtime least-privilege integration tests passed"
 fi
-echo "certificates: $CERTS"
-echo "logs: $RUN_DIR"
-echo "top-level log: $RUN_DIR/run.log"
+echo "evidence: $LOG_ROOT/${RUN_DIR##*/}"
 if [[ -n "$ENV_OUT_PATH" ]]; then
   echo "env file: $ENV_OUT_PATH (mode 600; source it with NP_TLS_KEEP=1 to reuse these instances)"
+fi
+
+if [[ "$VERIFY_LOCAL" == 1 ]]; then
+  # 仅使用本轮刚建的两个 PLAIN 实例，TLS 验证和运行账号使用各自的独立库。
+  printf '%s\n' "ALTER USER 'root'@'localhost' IDENTIFIED BY '__NP_ADMIN_PASSWORD__';" > "$RUN_DIR/local-admin.sql"
+  render_sql_template "$RUN_DIR/local-admin.sql" | mysql_root "$MYSQL_PLAIN_DIR"
+  fixture="$NP_RUN_WORK/fixture.env"
+  NP_DB_ADMIN_MYSQL_URL="mysql://root:$ADMIN_PASSWORD@127.0.0.1:$MYSQL_PLAIN_PORT/mysql?tls=false" \
+    NP_DB_ADMIN_POSTGRES_URL="postgres://np_admin:$ADMIN_PASSWORD@127.0.0.1:$PG_PLAIN_PORT/postgres?sslmode=disable" \
+    NP_MYSQL_BIN="$MYSQL" NP_PG_PSQL="$PSQL" NP_LOCAL_MYSQL_PUBLIC_KEY="$MYSQL_PLAIN_DIR/data/public_key.pem" NP_FIXTURE_ALLOW_REMOTE=0 \
+    bash "$ROOT/scripts/verify-db-fixture.sh" --env-out "$fixture" --prefix "np_${NP_RUN_ID:0:12}" \
+      --identity-out "$NP_RUN_EVIDENCE/databases.json" --e2e-rounds 3
+  # shellcheck disable=SC1090
+  source "$fixture"
+  NP_REQUIRE_DB_INTEGRATION=1 NP_VERIFY_REAL_DB=1 NP_VERIFY_REAL_DB_SCOPE=all \
+    NP_VERIFY_BUILD_ROUNDS=3 NP_VERIFY_E2E_ROUNDS=3 NP_VERIFY_E2E_ENGINES=sqlite,mysql,postgres \
+    bash "$ROOT/scripts/verify.sh"
 fi

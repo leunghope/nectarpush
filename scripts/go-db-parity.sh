@@ -29,12 +29,17 @@
 #   * DATE/DATETIME/TIMESTAMP-declared columns keep their storage class on both
 #     sides (the Go driver would otherwise coerce parseable TEXT to time.Time).
 #
-# Exit codes: 0 = empty diff; 1 = diff (first 200 lines written to
-# docs/qa-evidence/go-migration/db-parity-<timestamp>.txt); 2 = usage/setup/
-# tool failure (missing db, missing node/jq/go, dump or normalization error).
+# Exit codes: 0 = empty diff; 1 = diff (only line count + SHA-256 written to
+# docs/qa-evidence/go-migration/db-parity-<timestamp>.txt; raw diff is withheld);
+# 2 = usage/setup/tool failure (missing db, missing node/jq/go, dump or
+# normalization error).
 #
-# NP_DB_PARITY_KEEP=1 keeps the temp directory (db copy + raw JSON) for
-# debugging and prints its path; the default trap removes it.
+# NP_DB_PARITY_KEEP=1 is an opt-in private debug copy. It is refused in CI and
+# requires NP_DB_PARITY_DEBUG_DIR to name an existing absolute mode-0700
+# directory owned by this user, outside the repository and evidence directory.
+# The caller owns deletion of the kept copy; the default temp copy is removed
+# with the managed run's work directory. Raw diff output additionally requires
+# NP_DB_PARITY_SHOW_DIFF=1 outside CI.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,17 +70,49 @@ if ! command -v go >/dev/null 2>&1; then
 	exit 2
 fi
 
+source "$ROOT/scripts/lifecycle.sh"
+np_enter parity "$@"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/np-db-parity.XXXXXX")"
 KEEP="${NP_DB_PARITY_KEEP:-0}"
+SHOW_DIFF="${NP_DB_PARITY_SHOW_DIFF:-0}"
 
-cleanup() {
-	if [ "$KEEP" = "1" ]; then
-		echo "[db-parity] kept temp dir: $TMP" >&2
-	else
-		rm -rf "$TMP"
-	fi
-}
-trap cleanup EXIT
+if [[ "$KEEP" != 0 && "$KEEP" != 1 ]]; then
+	echo "[db-parity] ERROR: NP_DB_PARITY_KEEP must be 0 or 1" >&2
+	exit 2
+fi
+if [[ "$KEEP" == 1 ]]; then
+  if [[ "${NP_ENVIRONMENT:-local}" == "ci" || -n "${CI:-}" ]]; then
+    echo "[db-parity] ERROR: NP_DB_PARITY_KEEP=1 is refused in CI" >&2
+    exit 2
+  fi
+  DEBUG_DIR="${NP_DB_PARITY_DEBUG_DIR:-}"
+  if [[ -z "$DEBUG_DIR" || "$DEBUG_DIR" != /* || ! -d "$DEBUG_DIR" || -L "$DEBUG_DIR" ]]; then
+    echo "[db-parity] ERROR: NP_DB_PARITY_KEEP=1 requires an existing absolute NP_DB_PARITY_DEBUG_DIR" >&2
+    exit 2
+  fi
+  debug_real="$(cd "$DEBUG_DIR" && pwd -P)" || exit 2
+  case "$debug_real/" in
+    "$ROOT/"*|"${NP_RUN_EVIDENCE%/}/"*)
+      echo "[db-parity] ERROR: NP_DB_PARITY_DEBUG_DIR must be outside the repository and evidence directory" >&2
+      exit 2
+      ;;
+  esac
+  if ! python3 -B - "$debug_real" <<'PY'
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+    raise SystemExit(1)
+PY
+  then
+    echo "[db-parity] ERROR: NP_DB_PARITY_DEBUG_DIR must be mode 0700 and owned by the current user" >&2
+    exit 2
+  fi
+  rm -rf -- "$TMP"
+  TMP="$(mktemp -d "$debug_real/np-db-parity.XXXXXX")" || exit 2
+  chmod 700 "$TMP"
+  echo "[db-parity] WARNING: retaining private debug copy (db copy + raw JSON); you own its deletion: $TMP" >&2
+fi
+np_exit_signals
 
 # node:sqlite is behind --experimental-sqlite on Node 22.5–23.3 and unflagged
 # from 23.4 on. Probe instead of assuming, and keep the flag in a string rather
@@ -290,9 +327,13 @@ if [ ! -s "$TMP/diff.txt" ]; then
 fi
 
 DIFF_LINES="$(wc -l <"$TMP/diff.txt" | tr -d ' ')"
-DIFF_SHOWN="$(sed -n '1,200p' "$TMP/diff.txt")"
-echo "[db-parity] diff: $DIFF_LINES line(s), first 200 below"
-printf '%s\n' "$DIFF_SHOWN"
+DIFF_SHA="$(python3 -B -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP/diff.txt")"
+if [[ "$SHOW_DIFF" == 1 && "${NP_ENVIRONMENT:-local}" != "ci" && -z "${CI:-}" ]]; then
+	echo "[db-parity] diff: $DIFF_LINES line(s), first 200 below (may contain sensitive values)"
+	sed -n '1,200p' "$TMP/diff.txt"
+else
+	echo "[db-parity] diff: $DIFF_LINES line(s); raw diff withheld (set NP_DB_PARITY_SHOW_DIFF=1 outside CI to print)"
+fi
 
 mkdir -p "$EVIDENCE_DIR"
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -304,7 +345,7 @@ EVIDENCE="$EVIDENCE_DIR/db-parity-$TS.txt"
 	echo "# db: $DB"
 	echo "# temp copy: $TMP/parity.db (journal normalized to DELETE; original untouched)"
 	if [ "$KEEP" = "1" ]; then
-		echo "# raw dumps: $TMP/node.norm / $TMP/go.norm (kept: NP_DB_PARITY_KEEP=1)"
+		echo "# raw dumps retained only in the caller-owned private debug directory"
 	fi
 	echo "# node: $(node --version)"
 	echo "# go: $(env -u GOROOT go version)"
@@ -317,9 +358,10 @@ EVIDENCE="$EVIDENCE_DIR/db-parity-$TS.txt"
 	echo "# tables: $TABLE_SUMMARY"
 	echo "# totals: $TABLE_COUNT table(s), $ROW_TOTAL row(s)"
 	echo "# diff lines: $DIFF_LINES (showing first 200)"
+	echo "# diff sha256: $DIFF_SHA"
+	echo "# raw diff: withheld from evidence (may contain credentials or personal data)"
 	echo
-	echo "===== diff -u <node jq -S> <go jq -S> ====="
-	printf '%s\n' "$DIFF_SHOWN"
+	echo "===== diff metadata only; raw diff not archived ====="
 } >"$EVIDENCE"
 
 echo "[db-parity] FAIL — evidence: $EVIDENCE"

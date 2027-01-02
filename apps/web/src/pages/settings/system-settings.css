@@ -1,0 +1,39 @@
+.system-settings-page .section-head-desc,
+.system-settings-page .setting-label p {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.system-settings-page .section-status {
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.system-settings-page .section-error {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.system-settings-outcome-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.system-settings-outcome-help {
+  margin: 6px 0 0;
+  color: var(--ink-2);
+}
+
+@media (max-width: 600px) {
+  .system-settings-page .section-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}

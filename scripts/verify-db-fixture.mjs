@@ -8,10 +8,8 @@
 // Fallback: NP_INTEGRATION_MYSQL_URL / NP_INTEGRATION_POSTGRES_URL (same credentials;
 // the database path in the URL is ignored and replaced).
 //
-// The admin account needs DROP/CREATE DATABASE (MySQL: DROP/CREATE USER and
-// GRANT; PostgreSQL: DROP/CREATE ROLE and CREATE DATABASE) on the target server.
-// Databases are dropped and recreated on every invocation; only names with the
-// fixed prefix below are touched. The three E2E round databases per engine
+// Create only. A collision is a hard failure, including existing users and roles.
+// Use a disposable server dedicated to this run. The three E2E round databases per engine
 // (6 total) each get their own randomly-named-in-prefix login and a fresh random
 // password, scoped to that database only, so per-round credentials are
 // independent. The four harness databases behind NP_INTEGRATION_* / NP_TEST_*
@@ -29,7 +27,7 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync, existsSync } from 'nod
 import { dirname, resolve } from 'node:path';
 
 function parseArgs(argv) {
-  const out = { envOut: '', identityOut: '', e2eRounds: 3, engines: ['mysql', 'postgres'], prefix: 'np_verify' };
+  const out = { envOut: '', identityOut: '', e2eRounds: 3, engines: ['mysql', 'postgres'], prefix: 'np_' + randomBytes(6).toString('hex') };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--env-out') out.envOut = argv[++i] ?? '';
@@ -109,12 +107,11 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function runClient(bin, args, env, label) {
-  const result = spawnSync(bin, args, { env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (result.error) fail(`${label}: cannot run ${bin}: ${result.error.message}`);
-  if (result.status !== 0) {
-    const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().split('\n').slice(-4).join(' | ');
-    fail(`${label}: ${bin} exited ${result.status}: ${detail.replace(/\/\/[^@/\s]+@/g, '//<redacted>@')}`);
+function runClient(bin, args, env, label, input) {
+  const result = spawnSync(bin, args, { env, input, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  if (result.error || result.status !== 0) {
+    const number = result.stderr?.match(/\bERROR (\d{3,5})\b/)?.[1] ?? 'unknown';
+    fail(`${label}: client failed (status=${result.status ?? 'unavailable'}, code=${number})`);
   }
   return (result.stdout ?? '').trim();
 }
@@ -125,16 +122,17 @@ function mysqlExec(adminUrl, sql, database) {
   const target = withDatabase(adminUrl, database);
   const parsed = new URL(target);
   const args = [
-    '--protocol=TCP',
+    '--no-defaults', '--protocol=TCP',
+    ...(process.env.NP_LOCAL_MYSQL_PUBLIC_KEY && parsed.hostname === '127.0.0.1'
+      ? [`--server-public-key-path=${process.env.NP_LOCAL_MYSQL_PUBLIC_KEY}`] : []),
     '--host', parsed.hostname.replace(/^\[|\]$/g, ''),
     '--port', parsed.port || '3306',
     '--user', decodeURIComponent(parsed.username),
     '--batch',
     '--skip-column-names',
     '--default-character-set=utf8mb4',
-    '-e', sql,
   ];
-  return runClient(bin, args, env, 'mysql admin');
+  return runClient(bin, args, env, 'mysql admin', sql + ';\n');
 }
 
 function postgresExec(adminUrl, sql, database) {
@@ -143,8 +141,8 @@ function postgresExec(adminUrl, sql, database) {
   const password = decodeURIComponent(target.password);
   target.password = '';
   const env = { ...process.env, PGPASSWORD: password, PGCONNECT_TIMEOUT: '10' };
-  const args = ['--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align', '--dbname', target.toString(), '--command', sql];
-  return runClient(bin, args, env, 'postgres admin');
+  const args = ['--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align', '--dbname', target.toString()];
+  return runClient(bin, args, env, 'postgres admin', sql + ';\n');
 }
 
 const mysqlAdminRaw = process.env.NP_DB_ADMIN_MYSQL_URL || process.env.NP_INTEGRATION_MYSQL_URL || '';
@@ -238,19 +236,21 @@ for (const [engine, admin] of [['mysql', mysqlAdmin], ['postgres', postgresAdmin
 }
 const pgIdent = (value) => `"${String(value).replace(/"/g, '""')}"`;
 
+if (existsSync(resolve(args.envOut))) fail('refusing to replace an existing env file');
 const versions = {};
 if (wantMysql) {
   versions.mysql = mysqlExec(mysqlAdmin, 'SELECT VERSION()', 'mysql');
+  const hosts = ['127.0.0.1', 'localhost'];
+  if (process.env.NP_CI_MYSQL_CONTAINER === `np-${process.env.NP_RUN_ID}-mysql` && mysqlAdmin.hostname === '127.0.0.1') {
+    const address = mysqlExec(mysqlAdmin, "SELECT SUBSTRING_INDEX(USER(), '@', -1)", 'mysql');
+    if (!hosts.includes(address)) {
+      if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) fail('unrecognized CI bridge peer');
+      hosts.push(address);
+    }
+  }
   for (const name of names.filter((n) => n.includes('_mysql'))) {
     if (harnessNames.includes(name)) {
-      // Harness database: keep the existing provisioning admin identity used by
-      // the Go real-DB tests; remove any stale dedicated account left by an
-      // earlier fixture layout for this exact generated name.
-      const stale = accountForDatabase(name);
       const sql = [
-        `DROP DATABASE IF EXISTS \`${name}\``,
-        `DROP USER IF EXISTS '${stale}'@'127.0.0.1'`,
-        `DROP USER IF EXISTS '${stale}'@'localhost'`,
         `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
       ].join('; ');
       mysqlExec(mysqlAdmin, sql, 'mysql');
@@ -258,14 +258,11 @@ if (wantMysql) {
     }
     const credential = credentials.get(name);
     const sql = [
-      `DROP DATABASE IF EXISTS \`${name}\``,
-      `DROP USER IF EXISTS '${credential.user}'@'127.0.0.1'`,
-      `DROP USER IF EXISTS '${credential.user}'@'localhost'`,
       `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
-      `CREATE USER '${credential.user}'@'127.0.0.1' IDENTIFIED BY '${credential.password}'`,
-      `CREATE USER '${credential.user}'@'localhost' IDENTIFIED BY '${credential.password}'`,
-      `GRANT ALL PRIVILEGES ON \`${name}\`.* TO '${credential.user}'@'127.0.0.1'`,
-      `GRANT ALL PRIVILEGES ON \`${name}\`.* TO '${credential.user}'@'localhost'`,
+      ...hosts.flatMap((host) => [
+        `CREATE USER '${credential.user}'@'${host}' IDENTIFIED BY '${credential.password}'`,
+        `GRANT ALL PRIVILEGES ON \`${name}\`.* TO '${credential.user}'@'${host}'`,
+      ]),
     ].join('; ');
     mysqlExec(mysqlAdmin, sql, 'mysql');
   }
@@ -274,21 +271,13 @@ if (wantPostgres) {
   versions.postgres = postgresExec(postgresAdmin, 'SHOW server_version', 'postgres');
   for (const name of names.filter((n) => n.includes('_pg'))) {
     if (harnessNames.includes(name)) {
-      // Harness database: keep the existing provisioning admin identity used by
-      // the Go real-DB tests; remove any stale dedicated role left by an
-      // earlier fixture layout for this exact generated name.
-      const stale = accountForDatabase(name);
       const adminRole = adminCredentials.postgres.user;
-      postgresExec(postgresAdmin, `DROP DATABASE IF EXISTS ${pgIdent(name)} WITH (FORCE)`, 'postgres');
-      postgresExec(postgresAdmin, `DROP ROLE IF EXISTS ${pgIdent(stale)}`, 'postgres');
       postgresExec(postgresAdmin, `CREATE DATABASE ${pgIdent(name)} ENCODING 'UTF8' TEMPLATE template0 OWNER ${pgIdent(adminRole)}`, 'postgres');
       postgresExec(postgresAdmin, `REVOKE CONNECT ON DATABASE ${pgIdent(name)} FROM PUBLIC`, 'postgres');
       postgresExec(postgresAdmin, `GRANT CONNECT ON DATABASE ${pgIdent(name)} TO ${pgIdent(adminRole)}`, 'postgres');
       continue;
     }
     const credential = credentials.get(name);
-    postgresExec(postgresAdmin, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`, 'postgres');
-    postgresExec(postgresAdmin, `DROP ROLE IF EXISTS "${credential.user}"`, 'postgres');
     postgresExec(postgresAdmin, `CREATE ROLE "${credential.user}" LOGIN PASSWORD '${credential.password}'`, 'postgres');
     postgresExec(postgresAdmin, `CREATE DATABASE "${name}" ENCODING 'UTF8' TEMPLATE template0 OWNER "${credential.user}"`, 'postgres');
     postgresExec(postgresAdmin, `REVOKE CONNECT ON DATABASE "${name}" FROM PUBLIC`, 'postgres');
@@ -350,9 +339,6 @@ mkdirSync(dirname(outPath), { recursive: true });
 const tmpPath = `${outPath}.tmp-${process.pid}`;
 writeFileSync(tmpPath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
 chmodSync(tmpPath, 0o600);
-if (existsSync(outPath)) {
-  try { chmodSync(outPath, 0o600); } catch { /* rename below replaces it */ }
-}
 renameSync(tmpPath, outPath);
 chmodSync(outPath, 0o600);
 
@@ -364,7 +350,9 @@ function checkMysqlUrl(url, database, label) {
   const parsed = new URL(url);
   const env = { ...process.env, MYSQL_PWD: decodeURIComponent(parsed.password) };
   const args = [
-    '--protocol=TCP',
+    '--no-defaults', '--protocol=TCP',
+    ...(process.env.NP_LOCAL_MYSQL_PUBLIC_KEY && parsed.hostname === '127.0.0.1'
+      ? [`--server-public-key-path=${process.env.NP_LOCAL_MYSQL_PUBLIC_KEY}`] : []),
     '--host', parsed.hostname.replace(/^\[|\]$/g, ''),
     '--port', parsed.port || '3306',
     '--user', decodeURIComponent(parsed.username),

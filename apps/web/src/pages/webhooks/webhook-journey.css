@@ -1,0 +1,40 @@
+.webhook-address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.webhook-address-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.webhook-address-cell,
+.webhook-address .mono-ellipsis {
+  overflow: visible;
+  white-space: normal;
+}
+
+.webhook-table .webhook-address-text {
+  max-width: 260px;
+}
+
+.webhook-address-detail .webhook-address-text {
+  flex: 1;
+}
+
+@media (max-width: 600px) {
+  .webhook-address-detail {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .webhook-address-detail .webhook-address-text {
+    flex-basis: 100%;
+  }
+
+  .webhook-rule-editor .rule-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

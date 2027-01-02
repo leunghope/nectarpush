@@ -212,8 +212,6 @@ curl -sS "$NP_BASE_URL/api/messages/$NP_UUID/status"
 
 `GET /api/public/about`、`GET /api/public/announcement`、`GET /api/public/footer`、`GET /api/public/turnstile-sitekey`、`GET /api/public/branding`（`{site_name, site_name_en, icon}`，驱动站点品牌/标题/图标）、`GET /api/health`、`GET /api/version`（均免鉴权，全局限流保护）。
 
-`GET /api/health` 的响应头 `X-NectarPush-Database-Engine` 标识当前数据库引擎，取值为 `sqlite`、`mysql`、`postgres` 或 `none`（无数据库模式）。该响应头不包含连接地址或凭据。
-
 ### 7.5 检查更新（root）
 
 - `GET /api/update/check`：服务端代理查询 GitHub `leunghope/nectarpush` 的最新 Release（无 Release 回退 Tags），返回 `current_version / latest_version / update_available / release_url / release_name / published_at / checked_at`；结果缓存 10 分钟，`?force=true` 跳过缓存。

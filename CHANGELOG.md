@@ -2,18 +2,20 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.4.0] - 2026-12-30
+## 0.5.0（候选）
 
-### 新增
+计划使用 Git 标签 `v0.5.0` 和镜像标签 `0.5.0`。当前为本地候选，正式发布前镜像可用性待确认。
 
-- 新增 MySQL 和 PostgreSQL 支持。SQLite 仍是默认选项，现有实例可以继续使用原库。远端连接默认校验证书和主机名，可分别配置迁移账号和运行账号。
-- 使用 `np backup`、`np restore` 和 `np migrate-data` 执行逻辑备份、恢复和跨数据库迁移。用法及限制见[数据库指南](docs/DATABASE.md)。
+### 变更
 
-### 升级注意事项
+- Go 是唯一后端，Node/NestJS 后端及其回滚编排已退役。前端和共享类型继续使用 Node.js 与 pnpm 构建。
+- 默认 SQLite，支持 MySQL 和 PostgreSQL。SQLite 保留历史迁移账本，远端数据库使用各自的迁移账本，提供备份、恢复和跨库迁移命令。
+- Go 镜像以 `10001:10001` 运行，默认 Compose 要求显式指定已有数据目录，端口绑定本机回环地址。
+- 工作台、发送、消息、通道和设置页面的交互与响应式布局已更新。异步投递在进程内执行，腾讯云告警通道仍为占位实现。
 
-- **Compose 不再自动挂载 `deploy/data/`。** 升级前停写并备份，将 `NP_DATA_DIR` 设为原数据目录的绝对路径，确认容器用户 `10001:10001` 有读写权限。保留原有密钥，在独立副本上验证后再切换。详见[升级与数据恢复](docs/DEPLOYMENT.md#升级与数据恢复)。
-- Compose 宿主机端口优先使用非空的 `NP_PORT`，兼容旧版 `PORT`，默认值为 `3000`。端口仅绑定 `127.0.0.1`，原先直接访问宿主机 IP 的客户端需改用反向代理。容器内仍监听 `3000`。
-- 移除旧 Node 后端、Prisma 依赖和 Node 回滚编排。Go 保留 SQLite 历史迁移记录。Web 构建仍需 Node.js 和 pnpm。
+### 验证状态
+
+- 本节描述本地实现。历史环境中的验证范围见[部署指南](docs/DEPLOYMENT.md)与[数据库支持](docs/DATABASE.md)，当前候选版本的发布验证待完成。
 
 ## [0.3.0] - 2026-12-29
 
@@ -22,6 +24,8 @@
 - 正式后端切换至 Go。Linux amd64 和 arm64 镜像将工作台及迁移 SQL 内嵌到 `np`，启动时自动迁移并提供 HTTP、SSE 和 WebSocket 服务。前端构建仍使用 Node.js 和 pnpm。
 - 默认 Compose 使用 `ghcr.io/leunghope/nectarpush:0.3.0`。`latest` 跟随 Go，Node 回滚入口默认固定 `0.2.1`，可通过 `NECTARPUSH_NODE_VERSION` 指定历史 Node 标签。
 - 开发命令 `pnpm api` 启动 Go，原 NestJS 开发入口改为 `pnpm api:node`。两端继续共用同一份 OpenAPI 契约。
+
+> 历史说明：本节所述 Node 后端、开发入口和回滚编排后来已退役，当前版本仅支持 Go 后端。
 
 ### 升级注意事项
 

@@ -18,7 +18,7 @@
 #
 #   #cookies:<jar>        Send and receive cookies through jar <jar> in the
 #                         temporary Go replay workspace. Jars are removed on
-#                         exit; NP_PARITY_KEEP=1 keeps the temp dir.
+#                         exit through the managed run.
 #   #login:<user>:<pass>  Before the case runs, POST /api/auth/login to the Go
 #                         backend and store the resulting Set-Cookie in that
 #                         jar, then send the case. Implies
@@ -75,9 +75,8 @@
 # against a database produced by
 #   bash scripts/go-parity/seed-db.sh /tmp/np-seed.db
 #
-# Exit codes: 0 = every case empty diff; 1 = at least one diff (raw responses
-# of both sides are written to
-# docs/qa-evidence/go-migration/parity-<group>-<timestamp>.txt);
+# Exit codes: 0 = every case empty diff; 1 = at least one diff (the group log
+# records only counts; raw response bodies are not retained);
 # 2 = usage/setup failure (bad args, occupied port, invalid #maskJson path,
 # build or startup failure).
 set -uo pipefail
@@ -175,30 +174,36 @@ for port in "$GO_PORT"; do
 	fi
 done
 
+source "$ROOT/scripts/lifecycle.sh"
+np_enter parity "$@"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/np-parity.XXXXXX")"
 GO_PID=""
-
-stop_pid() {
-	local pid="$1"
-	[ -n "$pid" ] || return 0
-	kill "$pid" 2>/dev/null || true
-	local i
-	for i in $(seq 1 40); do
-		kill -0 "$pid" 2>/dev/null || return 0
-		sleep 0.25
-	done
-	kill -9 "$pid" 2>/dev/null || true
-}
+GO_TRACKED=0
 
 cleanup() {
-	stop_pid "$GO_PID"
-	if [ "${NP_PARITY_KEEP:-0}" = "1" ]; then
-		echo "[parity] NP_PARITY_KEEP=1 — keeping temp dir: $TMP" >&2
-	else
-		rm -rf "$TMP"
-	fi
+  local rc=$? i
+  trap - EXIT
+  if [[ -n "$GO_PID" ]]; then
+    if [[ "$GO_TRACKED" == "1" ]]; then
+      np_lifecycle stop "$GO_PID" || { [[ $rc != 0 ]] || rc=73; }
+    else
+      # Registration failed after spawn: the process is not in the run ledger,
+      # so terminate the child we started normally before exiting.
+      kill -TERM "$GO_PID" 2>/dev/null || true
+      for i in $(seq 1 150); do
+        kill -0 "$GO_PID" 2>/dev/null || break
+        sleep 0.2
+      done
+      if kill -0 "$GO_PID" 2>/dev/null; then
+        echo "[parity] ERROR: unregistered Go API pid $GO_PID did not exit after TERM" >&2
+        [[ $rc != 0 ]] || rc=73
+      fi
+    fi
+  fi
+  exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+np_exit_signals
 
 mkdir -p "$TMP/jars"
 
@@ -219,6 +224,7 @@ if [ -z "$BINARY" ]; then
 	}
 fi
 echo "[parity] starting Go API"
+API_INTENT=$(np_lifecycle intent api "$GO_PORT") || exit 73
 (
 	cd "$ROOT/apps/api-go" || exit 1
 	exec env -u GOROOT PORT="$GO_PORT" \
@@ -229,6 +235,11 @@ echo "[parity] starting Go API"
 		"$BINARY"
 ) >"$TMP/go.log" 2>&1 &
 GO_PID=$!
+if ! np_lifecycle track api "$GO_PID" "$GO_PORT" --intent "$API_INTENT"; then
+	np_lifecycle intent-close "$API_INTENT" --reason start-failed >/dev/null 2>&1 || true
+	exit 73
+fi
+GO_TRACKED=1
 
 wait_health() {
 	local name="$1" base="$2" pid="$3" log="$4"

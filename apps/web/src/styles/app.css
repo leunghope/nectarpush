@@ -525,18 +525,6 @@ svg { display: block; flex: none; }
 }
 .callout .icon { width: 14px; height: 14px; margin-top: 1px; color: var(--ink-3); }
 
-/* ---------- Toast ---------- */
-.toast {
-  position: fixed; right: 22px; bottom: 22px; z-index: 100;
-  display: flex; align-items: center; gap: 9px;
-  padding: 10px 13px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
-  color: var(--ink); background: var(--raised); box-shadow: var(--shadow-sm);
-  font-size: 12px; transform: translateY(8px); opacity: 0; pointer-events: none;
-  transition: opacity 160ms ease, transform 160ms ease;
-}
-.toast.show { opacity: 1; transform: translateY(0); }
-.toast .dot { background: var(--success); }
-
 /* ============================================================
    Responsive
    ============================================================ */

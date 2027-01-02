@@ -1,0 +1,58 @@
+name: 资源生命周期回归（自托管持久 Runner）
+
+# 真实 Runner 条件（未满足时不要启用本工作流）：
+#   - 仅限持有待测资源的主机上的长期自托管 Linux/macOS Runner；
+#   - Runner 用户与手工运维/门禁用户一致，且已安装 python3、ps、lsof；
+#   - 持久卷挂载到同一状态目录（NP_LIFECYCLE_HOME，默认
+#     ~/.local/state/nectarpush）；临时/云端 Runner 看不到旧机残留，
+#     也不能替旧机清理或核销；
+#   - 不共享项目缓存、端口或数据卷；一个 Runner 同一时刻只跑一个生命周期作业。
+#   - 本仓库工作流不配置 schedule：定时巡检必须在目标宿主上安装只读
+#     `scripts/lifecycle.py audit`（cron/systemd timer），见 CONTRIBUTING.md。
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+env:
+  NP_ENVIRONMENT: ci
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核对 Runner 前置工具与持久状态目录
+        run: |
+          set -euo pipefail
+          command -v python3 >/dev/null
+          python3 --version
+          command -v ps >/dev/null
+          command -v lsof >/dev/null
+          state="${NP_LIFECYCLE_HOME:-$HOME/.local/state/nectarpush}"
+          mkdir -p "$state"
+          chmod 700 "$state"
+          echo "lifecycle state dir: $state"
+          printf '%s\n' "必须位于持久卷且与旧任务同用户；临时 Runner 不能作为旧机清理器"
+      - name: 检查本机历史残留
+        run: python3 -B scripts/lifecycle.py audit
+      - name: 登记独占目录
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: 验证中断、保护规则和回收
+        run: python3 -B deploy/test_lifecycle.py
+      - name: 核对运行结果
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+          python3 -B scripts/lifecycle.py audit
+      - name: 上传资源记录
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-lifecycle
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7

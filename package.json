@@ -1,6 +1,6 @@
 {
   "name": "nectarpush",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "自托管多渠道消息推送服务 · Self-hosted multi-channel message push service",
   "license": "MIT",

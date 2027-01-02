@@ -135,8 +135,7 @@ function buildEnv() {
   // 1.27.4) makes compile/version mismatch. Let the chosen go binary resolve
   // its own GOROOT, and keep the build cache out of sandbox-readonly homes.
   delete out.GOROOT;
-  if (!out.GOCACHE) out.GOCACHE = '/tmp/np-go-build-cache';
-  if (!out.GOTMPDIR) out.GOTMPDIR = '/tmp';
+  if (!out.GOTMPDIR) out.GOTMPDIR = out.TMPDIR || '/tmp';
   return out;
 }
 
@@ -970,11 +969,11 @@ function runEngine(engine, cfg, seed, runDir, npBin, ctx) {
   const archivePath = join(runDir, archiveRel);
   if (existsSync(archivePath)) throw new Error('archive path already exists in fresh run directory');
   eng.backup = {
-    command: `${npBin === join(runDir, 'bin', 'np') ? 'bin/np' : npBin} backup --out ${archiveRel} --db ${redactedUrl(rt)}`,
+    command: `${npBin === join(runDir, 'bin', 'np') ? 'bin/np' : npBin} backup --out ${archiveRel} (DATABASE_URL=${redactedUrl(rt)})`,
     startedAt: new Date().toISOString(),
   };
   log(`${engine}: np backup -> ${archiveRel} (runtime account)`);
-  const bres = spawnRaw(npBin, ['backup', '--out', archivePath, '--db', rt.raw], { env: baseEnv(), cwd: runDir, timeout: 180000 });
+  const bres = spawnRaw(npBin, ['backup', '--out', archivePath], { env: { ...baseEnv(), DATABASE_URL: rt.raw }, cwd: runDir, timeout: 180000 });
   eng.backup.exitCode = bres.status;
   eng.backup.signal = bres.signal;
   eng.backup.stdout = sanitizeText(bres.stdout, 2000);
@@ -1119,12 +1118,12 @@ function runEngine(engine, cfg, seed, runDir, npBin, ctx) {
 
   // ---- restore archive into the fresh target (admin/migration identity)
   eng.restore = {
-    command: `${npBin === join(runDir, 'bin', 'np') ? 'bin/np' : npBin} restore --in ${archiveRel} --db ${redactedUrl(targetConn)}`,
+    command: `${npBin === join(runDir, 'bin', 'np') ? 'bin/np' : npBin} restore --in ${archiveRel} (DATABASE_URL=${redactedUrl(targetConn)})`,
     targetDatabase: targetName,
     startedAt: new Date().toISOString(),
   };
   log(`${engine}: np restore ${archiveRel} -> ${targetName}`);
-  const rres = spawnRaw(npBin, ['restore', '--in', archivePath, '--db', targetConn.raw], { env: baseEnv(), cwd: runDir, timeout: 180000 });
+  const rres = spawnRaw(npBin, ['restore', '--in', archivePath], { env: { ...baseEnv(), DATABASE_URL: targetConn.raw }, cwd: runDir, timeout: 180000 });
   eng.restore.exitCode = rres.status;
   eng.restore.signal = rres.signal;
   eng.restore.stdout = sanitizeText(rres.stdout, 2000);

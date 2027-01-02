@@ -124,6 +124,25 @@ EXPECTED_PUBLISH_TOKENS = (
 def publish_helper_checks(script_text: str, basis: dict) -> list[tuple[bool, str]]:
     """Static checks for the internal publish helper text (never executes it)."""
     results: list[tuple[bool, str]] = []
+    if 'PUBLIC_PROJECTION = ' in script_text:
+        from test_public_snapshot import SnapshotError, derive_publish_rules
+
+        try:
+            rules = derive_publish_rules(script_text)
+        except (SnapshotError, ValueError) as exc:
+            return [(False, f'publish helper projection invalid: {exc}')]
+        for key in ('docs_keep_regex', 'stripped_exact', 'stripped_prefixes'):
+            actual, expected = rules.get(key), basis.get(key)
+            ok = sorted(actual) == sorted(expected) if isinstance(expected, list) and isinstance(actual, list) else actual == expected
+            results.append((ok, f'publish helper projection {key} differs from public basis'))
+        # Structural checks complement real negative and candidate-projection tests.
+        required = ('project_public_files(', 'public_docs_dependencies(', 'scan_candidates(',
+                    "parser.add_argument('--output'", 'private_path(', 'safe_source(')
+        for token in required:
+            results.append((token in script_text, f'publish helper missing required guard: {token}'))
+        for token in ('git add -A', 'git commit', 'git push', 'git tag', '--force'):
+            results.append((token not in script_text, f'publish helper has forbidden Git write: {token}'))
+        return results
     code_lines = [line for line in script_text.splitlines() if not line.lstrip().startswith("#")]
     code = "\n".join(code_lines)
     rules = re.findall(r"^DOCS_KEEP_RE='([^']+)'$", code, re.M)

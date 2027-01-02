@@ -4,22 +4,24 @@ import { bootstrapAuth } from '@/lib/auth';
 import { useDocumentTitle } from '@/hooks/misc';
 import { AuthShell } from '@/components/layout/Shells';
 import { Alert, Spinner } from '@/components/ui/Feedback';
+import { oauthErrorText } from './oauthErrors';
 
 export function OAuthCallbackPage() {
   useDocumentTitle('登录中');
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const error = params.get('oauth_error') || params.get('error');
-  const [failed, setFailed] = useState<string | null>(error);
+  const [failed, setFailed] = useState<string | null>(null);
 
   useEffect(() => {
     if (error) return;
     bootstrapAuth()
       .then(() => navigate('/', { replace: true }))
-      .catch(() => setFailed('OAuth 登录失败，请重试。'));
+      .catch(() => setFailed(oauthErrorText('oauth_failed')));
   }, [error, navigate]);
 
-  if (failed) {
+  const displayError = error ? oauthErrorText(error) : failed;
+  if (displayError) {
     return (
       <AuthShell
         kicker="Auth / OAuth2"
@@ -30,7 +32,7 @@ export function OAuthCallbackPage() {
           </>
         }
       >
-        <Alert tone="error">{failed}</Alert>
+        <Alert tone="error">{displayError}</Alert>
       </AuthShell>
     );
   }

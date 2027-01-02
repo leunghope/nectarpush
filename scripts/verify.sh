@@ -26,7 +26,7 @@
 #                                    mysql/postgres 需要 NP_E2E_{MYSQL,POSTGRES}_URL_R1..RN
 #                                    （由 verify-db-fixture.sh 创建的空库提供）。
 #   NP_VERIFY_ALLOW_DIRTY=1          受控脏树模式；默认工作区必须干净且验证期间不得变化。
-#   NP_VERIFY_EVIDENCE_DIR=<dir>     证据目录；默认 /tmp/np-verify-<UTC 时间>-<pid>。
+#   NP_VERIFY_EVIDENCE_DIR=<dir>     证据目录；默认 本轮 NP_RUN_EVIDENCE。
 #   NP_VERIFY_EXPECT_BUILD_ROUNDS/NP_VERIFY_E2E_ROUNDS 之外的历史别名不存在。
 #
 # 常规 Go 测试阶段显式清空所有真实库/TLS/运行变量与生产配置；不应误用外部地址。
@@ -54,6 +54,10 @@ for arg in "$@"; do
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
+
+source "$REPO_ROOT/scripts/lifecycle.sh"
+np_enter verify "$@"
+np_exit_signals
 
 if [[ -t 1 ]]; then
   C_OK=$'\033[32m'; C_BAD=$'\033[31m'; C_DIM=$'\033[2m'; C_END=$'\033[0m'
@@ -93,8 +97,8 @@ for engine in "${E2E_ENGINES_ARR[@]}"; do
 done
 [[ ${#E2E_ENGINES[@]} -gt 0 ]] || { echo "NP_VERIFY_E2E_ENGINES 为空" >&2; exit 2; }
 
-RUN_ID="$(date -u +%Y%m%d%H%M%S)-$$"
-EVIDENCE_DIR="${NP_VERIFY_EVIDENCE_DIR:-/tmp/np-verify-${RUN_ID}}"
+RUN_ID="$NP_RUN_ID"
+EVIDENCE_DIR="${NP_VERIFY_EVIDENCE_DIR:-$NP_RUN_EVIDENCE}"
 mkdir -p "$EVIDENCE_DIR" || { echo "无法创建证据目录：$EVIDENCE_DIR" >&2; exit 1; }
 chmod 700 "$EVIDENCE_DIR" 2>/dev/null || true
 LOG_FILE="$EVIDENCE_DIR/verify.log"
@@ -134,8 +138,8 @@ if [[ "$REAL_DB" == 1 ]]; then
     {
       echo "[verify] 真实库门禁已启用（NP_VERIFY_REAL_DB=1 scope=${REAL_SCOPE}），但缺少必需变量，拒绝以 SKIP 通过："
       printf '  %s\n' "${MISSING[@]}"
-      echo "  请先运行：NP_DB_ADMIN_MYSQL_URL=… NP_DB_ADMIN_POSTGRES_URL=… bash scripts/verify-db-fixture.sh --env-out <env>"
-      echo "  以及：NP_TLS_KEEP=1 bash scripts/test-db-tls.sh --runtime --env-out <tls.env>，然后 source 两个文件。"
+      echo "  本机隔离验收请运行 bash scripts/test-db-tls.sh --verify-local"
+      echo "  分步运行时请在受管任务内创建并载入独占的真实库及 TLS 变量。"
     } >&2
     exit 1
   fi
@@ -187,7 +191,7 @@ check_worktree_on_exit() {
     fi
   fi
   if [[ $code -eq 0 ]]; then
-    printf '\n%s全部通过；证据目录：%s%s\n' "$C_OK" "$EVIDENCE_DIR" "$C_END"
+    printf '\n%s门禁步骤通过，待资源复核；证据目录：%s%s\n' "$C_OK" "$EVIDENCE_DIR" "$C_END"
   else
     printf '\n%s验证失败（退出码 %d）；证据目录：%s%s\n' "$C_BAD" "$code" "$EVIDENCE_DIR" "$C_END" >&2
   fi
@@ -204,7 +208,7 @@ trap check_worktree_on_exit EXIT
 STEP_NO=0
 # 实际执行到的 run_step 数：共享/类型/单测/Go 生成物/初始 Web 构建/Go 常规/Go build/vet/
 # 构建轮次一致性/lint/恢复工具固定 10 步，再叠加可选安装、真实库与各轮构建/E2E。
-STEP_TOTAL=$((10 + BUILD_ROUNDS + (DO_E2E == 1 ? E2E_ROUNDS * ${#E2E_ENGINES[@]} : 0) + (DO_INSTALL == 1 ? 1 : 0) + (REAL_DB == 1 ? 1 : 0)))
+STEP_TOTAL=$((11 + BUILD_ROUNDS + (DO_E2E == 1 ? E2E_ROUNDS * ${#E2E_ENGINES[@]} : 0) + (DO_INSTALL == 1 ? 1 : 0) + (REAL_DB == 1 ? 1 : 0)))
 run_step() {
   local title=$1; shift
   STEP_NO=$((STEP_NO + 1))
@@ -432,6 +436,7 @@ else
   echo "${C_DIM}跳过安装依赖（需要时加 --install）${C_END}"
 fi
 
+run_step "资源生命周期回归" python3 -B deploy/test_lifecycle.py || die "资源生命周期回归失败"
 run_step "共享类型与 OpenAPI 一致性" pnpm --filter @nectarpush/shared gen:check || die "共享类型生成物检查失败"
 run_step "Web 类型检查" pnpm --filter web typecheck || die "Web 类型检查失败"
 run_step "Web 单元测试" pnpm --filter web test || die "Web 单元测试失败"

@@ -402,6 +402,8 @@ def _strip_glob(value: Any) -> str:
 
 
 def _github_env_exports(run: str) -> list[str]:
+    if run.strip() == "python3 -B scripts/lifecycle.py ci-begin":
+        return ["NP_RUN_WORK", "NP_RUN_ID", "NP_RUN_EVIDENCE", "NP_RUN_RECORD"]
     return [
         m.group(1)
         for m in re.finditer(
@@ -1133,7 +1135,7 @@ def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> Non
                 tls_prov.append(index)
             if gate_re.search(run):
                 db_gate.append(index)
-            if step.get("if") in ("always()", "${{ always() }}") and "NP_CI_TLS_ROOT" in run and "rm -rf" in run:
+            if step.get("if") in ("always()", "${{ always() }}") and "NP_CI_TLS_ROOT" in run and "python3 -B scripts/lifecycle.py ci-finish" in run:
                 cleanups.append(index)
         if len(db_prov) != 1:
             db_errors.append(f"expected exactly one verify-db-fixture step, found {db_prov}")
@@ -1196,10 +1198,11 @@ def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> Non
             for var in ("NP_CI_TLS_ROOT", "NP_CI_DB_ENV", "NP_CI_TLS_ENV"):
                 if not isinstance(eff.get(var), str) or not eff[var].strip():
                     db_errors.append(f"jobs.databases.steps[{index}]: {var} missing from effective env")
-            if 'rm -rf -- "$NP_CI_TLS_ROOT"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not rm -rf \"$NP_CI_TLS_ROOT\"")
-            if 'rm -f "$NP_CI_DB_ENV" "$NP_CI_TLS_ENV"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not remove \"$NP_CI_DB_ENV\" \"$NP_CI_TLS_ENV\"")
+            for name, expected in (("NP_CI_DB_ENV", "np-ci-db.env"), ("NP_CI_TLS_ENV", "np-ci-tls.env")):
+                if eff.get(name) != "${{ env.NP_RUN_WORK }}/" + expected or f'test "${name}" = "$NP_RUN_WORK/{expected}"' not in run:
+                    db_errors.append(f"jobs.databases.steps[{index}] unguarded cleanup path {name}")
+            if eff.get("NP_CI_TLS_ROOT") != "${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls":
+                tls_errors.append("TLS evidence must be outside disposable work")
             root_val = eff.get("NP_CI_TLS_ROOT")
             cleanup_root = _normalize_path(root_val) if isinstance(root_val, str) else None
             for var, prov in (("NP_CI_DB_ENV", db_prov), ("NP_CI_TLS_ENV", tls_prov)):

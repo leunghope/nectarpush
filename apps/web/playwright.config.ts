@@ -11,7 +11,7 @@ const evidence = process.env.NP_EVIDENCE === '1';
  */
 export default defineConfig({
   testDir: './e2e',
-  outputDir: evidence ? '.playwright/evidence' : 'test-results',
+  outputDir: evidence ? '.playwright/evidence' : process.env.NP_RUN_WORK ? `${process.env.NP_RUN_WORK}/results` : 'test-results',
   fullyParallel: false,
   workers: 1,
   retries: 0,

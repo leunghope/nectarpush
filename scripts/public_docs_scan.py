@@ -27,6 +27,7 @@ DOCS_KEEP_RE = re.compile(
 REMOVED_EXACT = frozenset(
     {
         "scripts/publish-github.sh",
+        "deploy/test_publish_candidate.py",
         "PROJECT_INDEX.md",
         "AGENTS.md",
     }

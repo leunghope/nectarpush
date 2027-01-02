@@ -25,12 +25,22 @@
   "stripped_exact": [
     "PROJECT_INDEX.md",
     "AGENTS.md",
-    "scripts/publish-github.sh"
+    "scripts/publish-github.sh",
+    "deploy/test_publish_candidate.py"
   ],
   "stripped_prefixes": [
     "AGENTS.md.bak-"
   ],
   "public_files": {
+    "release_collect": "deploy/release_collect.py",
+    "release_gate": "deploy/release_gate.py",
+    "release_recovery": "deploy/release_recovery.py",
+    "release_recovery_tests": "deploy/test_release_recovery.py",
+    "release_gate_tests": "deploy/test_release_gate.py",
+    "release_collect_tests": "deploy/test_release_collect.py",
+    "release_notes": "scripts/release_notes.py",
+    "release_notes_tests": "deploy/test_release_notes.py",
+    "release_workflow_tests": "deploy/test_release_workflow.py",
     "docs_contract_checker": "deploy/check_public_docs.py",
     "docs_gate": "deploy/check_docs_gate.py",
     "contract_checker": "deploy/check_ci_public_contract.py",

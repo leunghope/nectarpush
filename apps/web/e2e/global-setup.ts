@@ -488,38 +488,45 @@ function serverEnvironment(base: string, target: Target): NodeJS.ProcessEnv {
   return env;
 }
 
-async function stopServer(child: ReturnType<typeof spawn> | undefined, logFd: number | undefined): Promise<void> {
-  if (child && child.exitCode === null && child.signalCode === null) {
-    await new Promise<void>((resolveExit) => {
-      let settled = false;
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolveExit();
-      };
-      const timer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // already gone
-        }
-        finish();
-      }, 3000);
-      child.once('exit', finish);
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        finish();
-      }
-    });
+function manageServer(action: 'track' | 'stop', pid: number, base: string): void {
+  const args = action === 'track' ? [action, 'api', String(pid), new URL(base).port] : [action, String(pid)];
+  const result = spawnSync('python3', ['-B', resolve(REPO_ROOT, 'scripts/lifecycle.py'), ...args], { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error(`E2E resource ${action} failed, retained for review`);
+}
+
+function stopServer(child: ReturnType<typeof spawn> | undefined, logFd: number | undefined, base: string): void {
+  try {
+    if (child?.pid) manageServer('stop', child.pid, base);
+  } finally {
+    if (logFd !== undefined) closeSync(logFd);
   }
-  if (logFd !== undefined) {
-    try {
-      closeSync(logFd);
-    } catch {
-      // already closed
+}
+
+async function stopUntrackedChild(child: ReturnType<typeof spawn> | undefined, logFd: number | undefined): Promise<void> {
+  try {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolveExit) => {
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolveExit();
+        };
+        const timer = setTimeout(() => {
+          console.error(`[e2e-runtime] untracked API process ${child.pid} did not exit after SIGTERM; retained for lifecycle audit`);
+          finish();
+        }, 5000);
+        child.once('exit', finish);
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          finish();
+        }
+      });
     }
+  } finally {
+    if (logFd !== undefined) closeSync(logFd);
   }
 }
 
@@ -531,7 +538,7 @@ function evidencePath(): string | undefined {
   const explicit = process.env.NP_E2E_EVIDENCE_FILE?.trim();
   if (explicit) return resolve(explicit);
   if (process.env.NP_EVIDENCE === '1') return resolve(WEB_ROOT, '.playwright/evidence/runtime-evidence.json');
-  return undefined;
+  return process.env.NP_RUN_EVIDENCE ? join(process.env.NP_RUN_EVIDENCE, 'e2e.json') : undefined;
 }
 
 function writeEvidence(path: string | undefined, evidence: Record<string, unknown>): void {
@@ -602,6 +609,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   let probeBin: string | undefined;
   let child: ReturnType<typeof spawn> | undefined;
   let logFd: number | undefined;
+  let trackedPid: number | undefined;
   try {
     const target: Target = {
       ...selection,
@@ -635,14 +643,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       state.code = code;
       state.signal = signal;
     });
-    const killOnExit = (): void => {
-      try {
-        if (spawned.exitCode === null && spawned.signalCode === null) spawned.kill('SIGKILL');
-      } catch {
-        // already gone
-      }
-    };
-    process.once('exit', killOnExit);
+    if (!spawned.pid) throw new Error('E2E server did not start');
+    manageServer('track', spawned.pid, base);
+    trackedPid = spawned.pid;
 
     const healthEngine = await waitForHealth(base, logPath, state);
     if (healthEngine !== target.engine) {
@@ -713,7 +716,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
     return async () => {
       const teardownStartedAt = new Date().toISOString();
-      await stopServer(spawned, logFd);
+      stopServer(spawned, logFd, base);
       logFd = undefined;
       let reconcile: ProbeResult | undefined;
       let reconcileError: string | undefined;
@@ -730,16 +733,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         reconcile: reconcile ? sanitizeProbeResult(reconcile) : null,
         reconcileError: reconcileError ?? null,
       };
-      try {
-        writeEvidence(evidenceFile, finishedEvidence);
-      } catch (error) {
-        console.error(`[e2e-runtime] failed to write evidence file: ${redactSecrets(errorMessage(error))}`);
-      }
-      try {
-        rmSync(runDir, { recursive: true, force: true });
-      } catch {
-        // best-effort temp cleanup
-      }
+      writeEvidence(evidenceFile, finishedEvidence);
       removeRootState();
       if (reconcileError) {
         throw new Error(`E2E database write reconciliation failed: ${reconcileError}`);
@@ -748,12 +742,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       console.log(`[e2e-runtime] reconcile verified marker=${roundToken} counts=${JSON.stringify(tableCounts)}`);
     };
   } catch (error) {
-    await stopServer(child, logFd);
-    try {
-      rmSync(runDir, { recursive: true, force: true });
-    } catch {
-      // best-effort temp cleanup
+    if (trackedPid !== undefined && child?.pid === trackedPid) {
+      stopServer(child, logFd, base);
+    } else {
+      await stopUntrackedChild(child, logFd);
     }
+    logFd = undefined;
     removeRootState();
     if (evidenceFile) {
       try {

@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 env:
+  NP_ENVIRONMENT: ci
   SQLC_VERSION: v1.31.1
   OAPI_CODEGEN_VERSION: v2.9.0
   GOLANGCI_LINT_VERSION: v2.15.0
@@ -21,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - uses: actions/setup-go@v5
         with:
           go-version-file: apps/api-go/go.mod
@@ -44,6 +47,26 @@ jobs:
           path: ${{ runner.temp }}/np-tools/*
           if-no-files-found: error
           retention-days: 1
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-tools
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   verify:
     name: Unified verification (default, clean rebuilds + SQLite E2E)
@@ -52,6 +75,8 @@ jobs:
     needs: tools
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -89,6 +114,26 @@ jobs:
           path: ${{ runner.temp }}/np-verify-evidence
           if-no-files-found: ignore
           retention-days: 7
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-verify
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   verify-go-compat:
     name: Go compatibility gate (${{ matrix.flag }})
@@ -101,6 +146,8 @@ jobs:
         flag: ['--go', '--go-only']
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -133,14 +180,42 @@ jobs:
           path: ${{ runner.temp }}/np-verify-go-compat-${{ strategy.job-index }}
           if-no-files-found: ignore
           retention-days: 7
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-verify-go-compat-${{ strategy.job-index }}
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   static:
     name: Explicit matrix, parity, restore/docs and publish static checks
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs: tools
+    env:
+      NP_STATIC_LOG: ${{ github.workspace }}/../static-gate.log
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: Initialize static gate log
+        run: |
+          set -euo pipefail
+          : > "$NP_STATIC_LOG"
       - name: Snapshot clean worktree baseline
         run: node scripts/verify-worktree.mjs before > "$RUNNER_TEMP/worktree.before.json"
       - uses: pnpm/action-setup@v4
@@ -164,40 +239,46 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
       - name: Shared type generation check
-        run: pnpm --filter @nectarpush/shared gen:check
+        run: pnpm --filter @nectarpush/shared gen:check 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Web typecheck, unit tests and clean build
         run: |
           set -euo pipefail
+          exec > >(tee -a "$NP_STATIC_LOG") 2>&1
           pnpm --filter web typecheck
           pnpm --filter web test
           pnpm --filter web build
       - name: Go gen-check, build, vet, test and lint
         run: |
           set -euo pipefail
+          exec > >(tee -a "$NP_STATIC_LOG") 2>&1
           make -C apps/api-go gen-check
           make -C apps/api-go build
           make -C apps/api-go vet
           make -C apps/api-go test
           make -C apps/api-go lint
       - name: Root unit tests (pnpm test)
-        run: pnpm test
+        run: pnpm test 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Ensure SQLite CLI for parity replay
         run: |
           set -euo pipefail
+          exec > >(tee -a "$NP_STATIC_LOG") 2>&1
           if ! command -v sqlite3 >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y sqlite3
           fi
           command -v sqlite3
       - name: Independent HTTP parity replay (20 groups / 406 cases)
-        run: bash scripts/go-parity-all.sh --replay
+        run: bash scripts/go-parity-all.sh --replay 2>&1 | tee -a "$NP_STATIC_LOG"
+      - name: Resource lifecycle fault and isolation checks
+        run: python3 -B deploy/test_lifecycle.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Python restore tests (direct script entry)
-        run: python3 -B deploy/test_restore.py
+        run: python3 -B deploy/test_restore.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Documentation contract gates (public contract always; internal docs scope in full checkout)
-        run: python3 -B deploy/check_docs_gate.py
+        run: python3 -B deploy/check_docs_gate.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Shell script syntax checks (each script separately)
         run: |
           set -euo pipefail
+          exec > >(tee -a "$NP_STATIC_LOG") 2>&1
           git ls-files '*.sh' | while IFS= read -r script; do
             bash -n "$script"
             first_line="$(head -n 1 "$script")"
@@ -206,22 +287,59 @@ jobs:
             esac
           done
       - name: Publish and workflow static contract checks
-        run: python3 -B deploy/check_ci_public_contract.py
+        run: python3 -B deploy/check_ci_public_contract.py 2>&1 | tee -a "$NP_STATIC_LOG"
+      - name: Release eligibility and collector regression tests
+        run: |
+          set -euo pipefail
+          python3 -B deploy/test_release_gate.py 2>&1 | tee -a "$NP_STATIC_LOG"
+          python3 -B deploy/test_release_recovery.py 2>&1 | tee -a "$NP_STATIC_LOG"
+          python3 -B deploy/test_release_collect.py 2>&1 | tee -a "$NP_STATIC_LOG"
+          python3 -B deploy/test_release_notes.py 2>&1 | tee -a "$NP_STATIC_LOG"
+          python3 -B deploy/test_release_workflow.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Public contract negative regression tests
-        run: python3 -B deploy/test_ci_public_contract.py
+        run: python3 -B deploy/test_ci_public_contract.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Offline public snapshot integration (actual public whitelist)
-        run: python3 -B deploy/test_public_snapshot.py
+        run: python3 -B deploy/test_public_snapshot.py 2>&1 | tee -a "$NP_STATIC_LOG"
       - name: Workflow audit (original 152 checks + CI-02 semantic checks)
         run: python3 -B deploy/test_ci_workflow.py --audit
       - name: Workspace cleanliness and diff checks
         run: |
           set -euo pipefail
+          exec > >(tee -a "$NP_STATIC_LOG") 2>&1
           git diff --check
           before="$(cat "$RUNNER_TEMP/worktree.before.json")"
           printf '%s' "$before" | node scripts/verify-worktree.mjs after
       - name: Upload static gate log
         if: always()
-        run: echo "static gate finished"
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-gate-log
+          path: ${{ env.NP_STATIC_LOG }}
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove static gate log
+        if: always()
+        run: rm -f -- "$NP_STATIC_LOG"
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-static
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   e2e-sqlite:
     name: Real browser E2E (SQLite, fresh build)
@@ -233,6 +351,8 @@ jobs:
       NP_E2E_EVIDENCE_FILE: ${{ github.workspace }}/e2e-sqlite.json
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -301,6 +421,26 @@ jobs:
           path: ${{ env.NP_E2E_EVIDENCE_FILE }}
           if-no-files-found: ignore
           retention-days: 7
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-e2e-sqlite
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   e2e-mysql:
     name: Real browser E2E (MySQL 8.4.2, fresh build, fresh DB)
@@ -314,29 +454,34 @@ jobs:
       NP_E2E_DB_NAME: np_e2e_r${{ github.run_number }}_${{ github.run_attempt }}_mysql
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - name: Start job-local MySQL 8.4.2 container and create fresh E2E database
         run: |
           set -euo pipefail
-          NAME="np-ci-e2e-mysql-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          NAME="np-$NP_RUN_ID-mysql"
           echo "NP_CI_MYSQL_CONTAINER=$NAME" >> "$GITHUB_ENV"
           PW="$(openssl rand -hex 24)"
           echo "::add-mask::$PW"
           DB="${NP_E2E_DB_NAME}"
-          docker run -d --name "$NAME" -e MYSQL_ROOT_PASSWORD="$PW" -e MYSQL_ROOT_HOST=% -p 127.0.0.1:13306:3306 mysql:8.4.2 >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan network
+          docker network create --label "np.run=$NP_RUN_ID" "$COMPOSE_PROJECT_NAME" >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan mysql
+          MYSQL_ROOT_PASSWORD="$PW" docker run -d --label "np.run=$NP_RUN_ID" --network "$COMPOSE_PROJECT_NAME" --tmpfs /var/lib/mysql:rw,size=1536m --name "$NAME" -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.4.2 >/dev/null
+          MYSQL_PORT=$(docker port "$NAME" 3306/tcp | cut -d: -f2)
           ready=0
           for attempt in $(seq 1 60); do
-            if docker exec "$NAME" mysqladmin ping -h 127.0.0.1 -uroot -p"$PW" --silent >/dev/null 2>&1; then
+            if MYSQL_PWD="$PW" docker exec -e MYSQL_PWD "$NAME" mysqladmin ping -h 127.0.0.1 -uroot --silent >/dev/null 2>&1; then
               ready=1
               break
             fi
             sleep 2
           done
           if [ "$ready" -ne 1 ]; then
-            docker logs "$NAME" >&2
             exit 1
           fi
-          docker exec "$NAME" mysql -h 127.0.0.1 -uroot -p"$PW" -e "CREATE DATABASE ${DB};"
-          echo "NP_E2E_DATABASE_URL=mysql://root:${PW}@127.0.0.1:13306/${DB}?tls=false" >> "$GITHUB_ENV"
+          MYSQL_PWD="$PW" docker exec -e MYSQL_PWD "$NAME" mysql -h 127.0.0.1 -uroot -e "CREATE DATABASE ${DB};"
+          echo "NP_E2E_DATABASE_URL=mysql://root:${PW}@127.0.0.1:${MYSQL_PORT}/${DB}?tls=false" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -405,15 +550,26 @@ jobs:
           path: ${{ env.NP_E2E_EVIDENCE_FILE }}
           if-no-files-found: ignore
           retention-days: 7
-      - name: Cleanup job-local MySQL container
+      - name: Confirm resource cleanup
         if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
         run: |
-          set -euo pipefail
-          if [ -n "${NP_CI_MYSQL_CONTAINER:-}" ]; then
-            if docker inspect "$NP_CI_MYSQL_CONTAINER" >/dev/null 2>&1; then
-              docker rm -f "$NP_CI_MYSQL_CONTAINER" >/dev/null
-            fi
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
           fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-e2e-mysql
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   e2e-postgres:
     name: Real browser E2E (PostgreSQL 17.12, fresh build, fresh DB)
@@ -427,15 +583,21 @@ jobs:
       NP_E2E_DB_NAME: np_e2e_r${{ github.run_number }}_${{ github.run_attempt }}_postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - name: Start job-local PostgreSQL 17.12 container and create fresh E2E database
         run: |
           set -euo pipefail
-          NAME="np-ci-e2e-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          NAME="np-$NP_RUN_ID-postgres"
           echo "NP_CI_PG_CONTAINER=$NAME" >> "$GITHUB_ENV"
           PW="$(openssl rand -hex 24)"
           echo "::add-mask::$PW"
           DB="${NP_E2E_DB_NAME}"
-          docker run -d --name "$NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD="$PW" -e POSTGRES_DB=postgres -p 127.0.0.1:15432:5432 postgres:17.12 >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan network
+          docker network create --label "np.run=$NP_RUN_ID" "$COMPOSE_PROJECT_NAME" >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan postgres
+          POSTGRES_PASSWORD="$PW" docker run -d --label "np.run=$NP_RUN_ID" --network "$COMPOSE_PROJECT_NAME" --tmpfs /var/lib/postgresql/data:rw,size=1536m --name "$NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres -p 127.0.0.1::5432 postgres:17.12 >/dev/null
+          PG_PORT=$(docker port "$NAME" 5432/tcp | cut -d: -f2)
           ready=0
           for attempt in $(seq 1 60); do
             if docker exec "$NAME" pg_isready -U np_admin -d postgres >/dev/null 2>&1; then
@@ -445,11 +607,10 @@ jobs:
             sleep 2
           done
           if [ "$ready" -ne 1 ]; then
-            docker logs "$NAME" >&2
             exit 1
           fi
-          docker exec -e PGPASSWORD="$PW" "$NAME" psql -h 127.0.0.1 -U np_admin -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${DB};"
-          echo "NP_E2E_DATABASE_URL=postgres://np_admin:${PW}@127.0.0.1:15432/${DB}?sslmode=disable" >> "$GITHUB_ENV"
+          PGPASSWORD="$PW" docker exec -e PGPASSWORD "$NAME" psql -h 127.0.0.1 -U np_admin -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${DB};"
+          echo "NP_E2E_DATABASE_URL=postgres://np_admin:${PW}@127.0.0.1:${PG_PORT}/${DB}?sslmode=disable" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -518,15 +679,26 @@ jobs:
           path: ${{ env.NP_E2E_EVIDENCE_FILE }}
           if-no-files-found: ignore
           retention-days: 7
-      - name: Cleanup job-local PostgreSQL container
+      - name: Confirm resource cleanup
         if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
         run: |
-          set -euo pipefail
-          if [ -n "${NP_CI_PG_CONTAINER:-}" ]; then
-            if docker inspect "$NP_CI_PG_CONTAINER" >/dev/null 2>&1; then
-              docker rm -f "$NP_CI_PG_CONTAINER" >/dev/null
-            fi
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
           fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-e2e-postgres
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   databases:
     name: Real MySQL/PostgreSQL/TLS matrix (fresh databases, unified verify.sh)
@@ -539,6 +711,8 @@ jobs:
       NP_VERIFY_E2E_ENGINES: sqlite,mysql,postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -565,26 +739,31 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          MYSQL_NAME="np-ci-db-mysql-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          PG_NAME="np-ci-db-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          MYSQL_NAME="np-$NP_RUN_ID-mysql"
+          PG_NAME="np-$NP_RUN_ID-postgres"
           echo "NP_CI_MYSQL_CONTAINER=$MYSQL_NAME" >> "$GITHUB_ENV"
           echo "NP_CI_PG_CONTAINER=$PG_NAME" >> "$GITHUB_ENV"
           MYSQL_PW="$(openssl rand -hex 24)"
           PG_PW="$(openssl rand -hex 24)"
           echo "::add-mask::$MYSQL_PW"
           echo "::add-mask::$PG_PW"
-          docker run -d --name "$MYSQL_NAME" -e MYSQL_ROOT_PASSWORD="$MYSQL_PW" -e MYSQL_ROOT_HOST=% -p 127.0.0.1:13306:3306 mysql:8.4.2 >/dev/null
-          docker run -d --name "$PG_NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD="$PG_PW" -e POSTGRES_DB=postgres -p 127.0.0.1:15432:5432 postgres:17.12 >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan network
+          docker network create --label "np.run=$NP_RUN_ID" "$COMPOSE_PROJECT_NAME" >/dev/null
+          python3 -B scripts/lifecycle.py docker-plan mysql
+          MYSQL_ROOT_PASSWORD="$MYSQL_PW" docker run -d --label "np.run=$NP_RUN_ID" --network "$COMPOSE_PROJECT_NAME" --tmpfs /var/lib/mysql:rw,size=1536m --name "$MYSQL_NAME" -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.4.2 >/dev/null
+          MYSQL_PORT=$(docker port "$MYSQL_NAME" 3306/tcp | cut -d: -f2)
+          python3 -B scripts/lifecycle.py docker-plan postgres
+          POSTGRES_PASSWORD="$PG_PW" docker run -d --label "np.run=$NP_RUN_ID" --network "$COMPOSE_PROJECT_NAME" --tmpfs /var/lib/postgresql/data:rw,size=1536m --name "$PG_NAME" -e POSTGRES_USER=np_admin -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres -p 127.0.0.1::5432 postgres:17.12 >/dev/null
+          PG_PORT=$(docker port "$PG_NAME" 5432/tcp | cut -d: -f2)
           mysql_ready=0
           for attempt in $(seq 1 60); do
-            if docker exec "$MYSQL_NAME" mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_PW" --silent >/dev/null 2>&1; then
+            if MYSQL_PWD="$MYSQL_PW" docker exec -e MYSQL_PWD "$MYSQL_NAME" mysqladmin ping -h 127.0.0.1 -uroot --silent >/dev/null 2>&1; then
               mysql_ready=1
               break
             fi
             sleep 2
           done
           if [ "$mysql_ready" -ne 1 ]; then
-            docker logs "$MYSQL_NAME" >&2
             exit 1
           fi
           pg_ready=0
@@ -596,11 +775,10 @@ jobs:
             sleep 2
           done
           if [ "$pg_ready" -ne 1 ]; then
-            docker logs "$PG_NAME" >&2
             exit 1
           fi
-          printf 'NP_DB_ADMIN_MYSQL_URL=%s\n' "mysql://root:${MYSQL_PW}@127.0.0.1:13306/mysql?tls=false" >> "$GITHUB_ENV"
-          printf 'NP_DB_ADMIN_POSTGRES_URL=%s\n' "postgres://np_admin:${PG_PW}@127.0.0.1:15432/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          printf 'NP_DB_ADMIN_MYSQL_URL=%s\n' "mysql://root:${MYSQL_PW}@127.0.0.1:${MYSQL_PORT}/mysql?tls=false" >> "$GITHUB_ENV"
+          printf 'NP_DB_ADMIN_POSTGRES_URL=%s\n' "postgres://np_admin:${PG_PW}@127.0.0.1:${PG_PORT}/postgres?sslmode=disable" >> "$GITHUB_ENV"
       - name: Install local MySQL 8.4.2 and PostgreSQL 17.12 distributions (micromamba) for TLS fixture
         uses: mamba-org/setup-micromamba@v2
         with:
@@ -621,7 +799,7 @@ jobs:
         env:
           NP_MYSQL_BIN: ${{ runner.temp }}/np-mysql-base/bin/mysql
           NP_PG_PSQL: ${{ runner.temp }}/np-pg-base/bin/psql
-          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
+          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env
         run: |
           set -euo pipefail
           bash scripts/verify-db-fixture.sh --env-out "$NP_CI_DB_ENV" --e2e-rounds 3 --engines mysql,postgres --prefix "$NP_CI_DB_PREFIX"
@@ -630,8 +808,8 @@ jobs:
         env:
           NP_MYSQL_BASE: ${{ runner.temp }}/np-mysql-base
           NP_PG_BASE: ${{ runner.temp }}/np-pg-base
-          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
-          NP_DB_TLS_LOG_DIR: ${{ runner.temp }}/np-ci-db-tls
+          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env
+          NP_DB_TLS_LOG_DIR: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls
         run: |
           set -euo pipefail
           bash scripts/test-db-tls.sh --runtime --env-out "$NP_CI_TLS_ENV"
@@ -639,8 +817,8 @@ jobs:
       - name: Unified real-database gate (fresh 16-variable set, NP_VERIFY_REAL_DB=1)
         env:
           NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-real-db-evidence
-          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
-          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
+          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env
+          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env
         run: |
           set -euo pipefail
           set -a
@@ -664,32 +842,41 @@ jobs:
           path: ${{ runner.temp }}/np-verify-real-db-evidence
           if-no-files-found: ignore
           retention-days: 7
-      - name: Cleanup only this job's containers and TLS fixture instances
+      - name: Archive redacted fixture evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-tls-evidence
+          path: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Confirm fixture cleanup
         if: always()
         env:
-          NP_CI_TLS_ROOT: ${{ runner.temp }}/np-ci-db-tls
-          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env
-          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env
+          NP_JOB_RESULT: ${{ job.status }}
+          NP_CI_TLS_ROOT: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls
+          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env
+          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env
         run: |
           set -euo pipefail
-          for name in "${NP_CI_MYSQL_CONTAINER:-}" "${NP_CI_PG_CONTAINER:-}"; do
-            if [ -n "$name" ] && docker inspect "$name" >/dev/null 2>&1; then
-              docker rm -f "$name" >/dev/null
-            fi
-          done
-          if [ -n "${NP_CI_TLS_ROOT:-}" ] && [ -d "$NP_CI_TLS_ROOT" ]; then
-            while IFS= read -r -d '' pidfile; do
-              if pid="$(head -n 1 "$pidfile" 2>/dev/null)"; then
-                if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qE 'np-mysql-base|np-pg-base'; then
-                  if kill -0 "$pid" 2>/dev/null; then
-                    kill "$pid"
-                  fi
-                fi
-              fi
-            done < <(find "$NP_CI_TLS_ROOT" -type f -name '*.pid' -print0)
-            rm -rf -- "$NP_CI_TLS_ROOT"
+          test "$NP_CI_TLS_ROOT" = "$NP_RUN_EVIDENCE/np-ci-db-tls"
+          test "$NP_CI_DB_ENV" = "$NP_RUN_WORK/np-ci-db.env"
+          test "$NP_CI_TLS_ENV" = "$NP_RUN_WORK/np-ci-tls.env"
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
           fi
-          rm -f "$NP_CI_DB_ENV" "$NP_CI_TLS_ENV"
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-databases
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   deploy-docker:
     name: Docker Compose contract checks
@@ -697,10 +884,32 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - name: Verify Docker Compose is available
         run: docker compose version
       - name: Docker compose contract tests (Docker rendering exercised)
         run: python3 -B deploy/test_compose.py
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-deploy-docker
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   go-image:
     name: Go image (${{ matrix.arch }}, non-root, volume)
@@ -716,6 +925,10 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: Prepare image test evidence
+        run: mkdir -p "$RUNNER_TEMP/go-image-evidence"
       - name: Confirm native builder architecture
         run: |
           set -euo pipefail
@@ -725,11 +938,13 @@ jobs:
             exit 1
           fi
       - name: Build Go image for ${{ matrix.arch }}
-        run: docker build -f deploy/Dockerfile.go --build-arg GIT_COMMIT="$GITHUB_SHA" -t nectarpush-go:ci .
+        run: |
+          python3 -B scripts/lifecycle.py docker-plan image
+          docker build --label "np.run=$NP_RUN_ID" -f deploy/Dockerfile.go --build-arg GIT_COMMIT="$GITHUB_SHA" -t nectarpush-go:"$NP_RUN_ID" .
       - name: Check image platform
         run: |
           set -euo pipefail
-          platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' nectarpush-go:ci)"
+          platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' nectarpush-go:"$NP_RUN_ID")"
           if [ "$platform" != "linux/${{ matrix.arch }}" ]; then
             echo "unexpected platform $platform" >&2
             exit 1
@@ -746,12 +961,40 @@ jobs:
             -e EXPECTED_COMMIT="$GITHUB_SHA" \
             -e EXPECT_READONLY_ROOT=1 \
             -e NP_REQUIRE_CONTAINER=1 \
-            nectarpush-go:ci -s < deploy/test_go_image.sh
+            nectarpush-go:"$NP_RUN_ID" -s < deploy/test_go_image.sh 2>&1 | tee "$RUNNER_TEMP/go-image-evidence/image-contract.log"
       - name: Default entrypoint PID 1 checks
         run: |
           set -euo pipefail
           expected_version="$(node -p 'require("./package.json").version')"
           EXPECTED_VERSION="$expected_version" EXPECTED_COMMIT="$GITHUB_SHA" \
-            bash deploy/test_go_entrypoint.sh nectarpush-go:ci
+            bash deploy/test_go_entrypoint.sh nectarpush-go:"$NP_RUN_ID" 2>&1 | tee "$RUNNER_TEMP/go-image-evidence/entrypoint-pid1.log"
       - name: Volume and restart persistence checks
-        run: bash deploy/test_go_volume.sh nectarpush-go:ci
+        run: bash deploy/test_go_volume.sh nectarpush-go:"$NP_RUN_ID" 2>&1 | tee "$RUNNER_TEMP/go-image-evidence/volume-restart.log"
+      - name: Upload image test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-image-evidence-${{ matrix.arch }}
+          path: ${{ runner.temp }}/go-image-evidence
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report job failure
+        if: failure()
+        run: |
+          echo "::error title=CI job failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-go-image-${{ strategy.job-index }}
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7

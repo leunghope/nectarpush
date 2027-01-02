@@ -49,30 +49,21 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
 	exit 2
 fi
 
+source "$ROOT/scripts/lifecycle.sh"
+np_enter parity "$@"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/np-seed.XXXXXX")"
 SERVER_PID=""
 
-stop_pid() {
-	local pid="$1"
-	[ -n "$pid" ] || return 0
-	kill "$pid" 2>/dev/null || true
-	local i
-	for i in $(seq 1 40); do
-		kill -0 "$pid" 2>/dev/null || return 0
-		sleep 0.25
-	done
-	kill -9 "$pid" 2>/dev/null || true
-}
-
 cleanup() {
-	stop_pid "$SERVER_PID"
-	if [ "${NP_SEED_KEEP:-0}" = "1" ]; then
-		echo "[seed] NP_SEED_KEEP=1 — keeping temp dir: $TMP" >&2
-	else
-		rm -rf "$TMP"
-	fi
+  local rc=$?
+  trap - EXIT
+  if [[ -n "$SERVER_PID" ]]; then
+    np_lifecycle stop "$SERVER_PID" || { [[ $rc != 0 ]] || rc=73; }
+  fi
+  exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+np_exit_signals
 
 DB="$TMP/seed.db"
 : >"$DB"
@@ -80,6 +71,7 @@ DB="$TMP/seed.db"
 server=("$GO_BINARY")
 
 echo "[seed] starting API on port $PORT once to trigger seedRoot()"
+SEED_INTENT=$(np_lifecycle intent api "$PORT") || exit 73
 (
 	cd "$ROOT" || exit 1
 	exec env NODE_ENV=production PORT="$PORT" \
@@ -90,6 +82,10 @@ echo "[seed] starting API on port $PORT once to trigger seedRoot()"
 		"${server[@]}"
 ) >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
+if ! np_lifecycle track api "$SERVER_PID" "$PORT" --intent "$SEED_INTENT"; then
+	np_lifecycle intent-close "$SEED_INTENT" --reason start-failed >/dev/null 2>&1 || true
+	exit 73
+fi
 
 code=""
 for _ in $(seq 1 120); do
@@ -127,7 +123,7 @@ fi
 echo "[seed] verified: POST /api/auth/login root/123456 -> 200, must_change_password=true"
 
 echo "[seed] stopping API"
-stop_pid "$SERVER_PID"
+np_lifecycle stop "$SERVER_PID" || exit 73
 SERVER_PID=""
 
 # Checkpoint the WAL into a self-contained database when sqlite3 is available.
@@ -137,7 +133,9 @@ else
 	echo "[seed] WARN: could not checkpoint (sqlite3 unavailable); copying sidecars as well"
 fi
 
-rm -f "$OUT" "$OUT-wal" "$OUT-shm"
+for dest in "$OUT" "$OUT-wal" "$OUT-shm"; do
+  [[ ! -e "$dest" && ! -L "$dest" ]] || { echo "[seed] output already exists" >&2; exit 2; }
+done
 cp "$DB" "$OUT" || {
 	echo "[seed] ERROR: could not write $OUT" >&2
 	exit 1

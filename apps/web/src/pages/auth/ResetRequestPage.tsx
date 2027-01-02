@@ -45,6 +45,8 @@ export function ResetRequestPage() {
     }
   }
 
+  const invalidEmail = error === '请输入邮箱地址' && !email;
+
   return (
     <AuthShell
       kicker="Auth / Recovery"
@@ -63,9 +65,9 @@ export function ResetRequestPage() {
         </>
       ) : (
         <form onSubmit={submit} noValidate>
-          {error && <Alert tone="error">{error}</Alert>}
+          {error && <div id="auth-form-error"><Alert tone="error">{error}</Alert></div>}
           <Field label="邮箱" htmlFor="email" required>
-            <input id="email" type="email" className="input" autoComplete="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input id="email" aria-required="true" aria-invalid={invalidEmail || undefined} aria-describedby={invalidEmail ? 'auth-form-error' : undefined} type="email" className="input" autoComplete="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
           {turnstileEnabled && ts?.site_key && (
             <div className="field">

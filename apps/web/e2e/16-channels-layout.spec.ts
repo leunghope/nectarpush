@@ -56,7 +56,12 @@ test('16 通道列表列结构：状态左对齐、创建时间列、操作按�
     // 创建时间列：本地格式化 YYYY-MM-DD HH:mm，且与接口返回同一时刻
     const timeText = (await timeCell.innerText()).trim();
     expect(timeText).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-    expect(channel.created_at.slice(0, 4)).toBe(timeText.slice(0, 4));
+    const expectedTimeText = await page.evaluate((iso) => {
+      const d = new Date(iso);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }, channel.created_at);
+    expect(timeText).toBe(expectedTimeText);
 
     // 操作列：两个按钮，无图标，字号一致，颜色不同
     const configLink = actionCell.getByRole('link', { name: '配置' });

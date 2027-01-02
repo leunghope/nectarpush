@@ -6,7 +6,7 @@ name: ${COMPOSE_PROJECT_NAME:-nectarpush}
 services:
   nectarpush:
     # Use a separate local tag when building from source.
-    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_VERSION:-0.4.0}
+    image: ghcr.io/leunghope/nectarpush:${NECTARPUSH_VERSION:-0.5.0}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.go

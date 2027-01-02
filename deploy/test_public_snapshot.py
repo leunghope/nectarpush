@@ -9,8 +9,7 @@ publish stripping step removes.
 The whitelist is not a hand-curated test list:
 
 * In the full internal candidate, the rules are parsed from the actual
-  ``scripts/publish-github.sh`` (DOCS_KEEP_RE and the stripped files/prefixes),
-  then compared with the authoritative public basis
+  ``scripts/publish-github.sh`` and compared with the authoritative public basis
   ``deploy/ci_public_contract.json``.
 * In the public snapshot, the private helper is absent by design, so the public
   basis is the source of truth and the current tree must equal its exact
@@ -37,6 +36,29 @@ from check_public_docs import inventory_files, project_public_files, validate_ba
 from ci_scope import BasisError, ScopeError, detect_scope, load_basis
 
 ROOT = Path(__file__).resolve().parent.parent
+EMPTY_EMBED_PATH = 'apps/api-go/internal/web/dist/.gitkeep'
+EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+
+
+def verify_empty_embed(root: Path) -> None:
+    index = subprocess.run(['git', 'ls-files', '--stage', '-z', '--', EMPTY_EMBED_PATH],
+                           cwd=root, capture_output=True, check=True).stdout
+    head = subprocess.run(['git', 'ls-tree', '-z', 'HEAD', '--', EMPTY_EMBED_PATH],
+                          cwd=root, capture_output=True, check=True).stdout
+    if (index != f'100644 {EMPTY_BLOB} 0\t{EMPTY_EMBED_PATH}\0'.encode()
+            or head != f'100644 blob {EMPTY_BLOB}\t{EMPTY_EMBED_PATH}\0'.encode()):
+        raise SnapshotError('embed placeholder index or HEAD metadata differs from fixed empty blob')
+
+
+def private_source_path(name: str) -> bool:
+    for part in Path(name).parts:
+        lower = part.lower()
+        if (lower in {'.git', '.agents', '.codex', '.aws', '.ssh', 'node_modules', 'dist',
+                      'prompt-kit', 'credentials', 'id_rsa', 'id_ed25519'}
+                or lower.startswith('.env') or lower == 'agents.md' or lower.startswith('agents.md.bak-')
+                or lower.endswith(('.db', '.sqlite', '.sqlite3', '.pem', '.key', '.p12', '.pfx', '.secret'))):
+            return True
+    return False
 
 SHELL_SYNTAX_STEP = """set -euo pipefail
 git ls-files '*.sh' | while IFS= read -r script; do
@@ -71,11 +93,22 @@ class SnapshotError(RuntimeError):
 def derive_publish_rules(script_text: str) -> dict:
     """Parse the actual publish whitelist rules from ``scripts/publish-github.sh``.
 
-    Not a hand-maintained copy: the regex and stripping patterns come from the
-    helper text.  Required stripping tokens are asserted so a structurally
-    different rewrite fails loudly instead of silently producing an empty rule
-    set.
+    The current helper declares its projection as JSON. Legacy helper fixtures
+    retain their original stripping-token checks.
     """
+    marker = re.search(r'(?m)^PUBLIC_PROJECTION = (\{.*\})$', script_text)
+    if marker:
+        try:
+            rules = json.loads(marker.group(1))
+            if set(rules) != {"docs_keep_regex", "stripped_exact", "stripped_prefixes"}:
+                raise ValueError("invalid rule keys")
+            re.compile(rules["docs_keep_regex"])
+            if not all(isinstance(rules[key], list) and all(isinstance(item, str) for item in rules[key])
+                       for key in ("stripped_exact", "stripped_prefixes")):
+                raise ValueError("invalid strip rules")
+        except (ValueError, TypeError, re.error) as exc:
+            raise SnapshotError(f"invalid public projection: {exc}") from exc
+        return rules
     code_lines = [line for line in script_text.splitlines() if not line.lstrip().startswith("#")]
     code = "\n".join(code_lines)
     required = (
@@ -111,6 +144,8 @@ def derive_publish_rules(script_text: str) -> dict:
     if "scripts/publish-github.sh" not in code:
         raise SnapshotError("publish helper self-strip rule not found")
     exact.add("scripts/publish-github.sh")
+    if "rm -- deploy/test_publish_candidate.py" in code:
+        exact.add("deploy/test_publish_candidate.py")
     required_exact = {"PROJECT_INDEX.md", "AGENTS.md"}
     if not required_exact.issubset(exact):
         raise SnapshotError(f"publish helper stripped exact set incomplete: {sorted(exact)}")
@@ -163,7 +198,19 @@ def plan_snapshot(root: Path, basis: dict, scope: str):
     """Return ``(errors, files, rules_source, public_files, candidate_files)``."""
     root = Path(root)
     errors: list[str] = []
-    candidate_files = inventory_files(root)
+    if scope == 'internal' and (root / '.git').exists():
+        proc = subprocess.run(['git', 'ls-files', '-z', '--cached'],
+                              cwd=root, capture_output=True, check=True)
+        names = {os.fsdecode(item) for item in proc.stdout.split(b'\0') if item}
+        additions = subprocess.run(['git', 'diff', '--cached', '--name-only', '--diff-filter=A', '-z'],
+                                   cwd=root, capture_output=True, check=True)
+        names -= {os.fsdecode(item) for item in additions.stdout.split(b'\0') if item}
+        verify_empty_embed(root)
+        candidate_files = sorted(name for name in names if name == EMPTY_EMBED_PATH or
+                                 (not private_source_path(name) and not (root / name).is_symlink()
+                                  and (root / name).is_file()))
+    else:
+        candidate_files = inventory_files(root)
     if scope == "internal":
         helper = root / "scripts/publish-github.sh"
         if not helper.is_file():
@@ -230,12 +277,17 @@ def plan_snapshot(root: Path, basis: dict, scope: str):
 def copy_snapshot(root: Path, files: list[str], dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for rel in files:
-        source = root / rel
-        if source.is_symlink() or not source.is_file():
-            raise SnapshotError(f"snapshot source is not a regular file: {rel}")
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        if rel == EMPTY_EMBED_PATH and (root / '.git').exists():
+            verify_empty_embed(root)
+            target.write_bytes(b'')
+            target.chmod(0o644)
+        else:
+            source = root / rel
+            if source.is_symlink() or not source.is_file():
+                raise SnapshotError(f"snapshot source is not a regular file: {rel}")
+            shutil.copy2(source, target)
 
 
 def init_snapshot_git(dest: Path) -> None:

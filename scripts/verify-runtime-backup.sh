@@ -23,9 +23,9 @@
 #
 # Usage:
 #   bash scripts/verify-runtime-backup.sh \
-#     --fixture-env /tmp/np2-final-v7/fixture.env \
-#     --tls-env /tmp/np2-final-v7/tls/tls.env \
-#     --out-root /tmp/np2-final-v7/runtime-backup \
+#     --fixture-env "$NP_RUN_WORK/fixture.env" \
+#     --tls-env "$NP_RUN_WORK/tls.env" \
+#     --out-root "$NP_RUN_EVIDENCE/runtime-backup" \
 #     [--require-empty-source] [--mysql-bin PATH] [--psql-bin PATH]
 #
 # Optional environment:
@@ -37,13 +37,16 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+source "$ROOT_DIR/scripts/lifecycle.sh"
+np_enter drill "$@"
+
 usage() {
   sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-FIXTURE_ENV="${NP_RUNTIME_BACKUP_FIXTURE_ENV:-/tmp/np2-final-v7/fixture.env}"
-TLS_ENV="${NP_RUNTIME_BACKUP_TLS_ENV:-/tmp/np2-final-v7/tls/tls.env}"
-OUT_ROOT="${NP_RUNTIME_BACKUP_OUT_ROOT:-/tmp/np2-final-v7/runtime-backup}"
+FIXTURE_ENV="${NP_RUNTIME_BACKUP_FIXTURE_ENV:-$NP_RUN_WORK/fixture.env}"
+TLS_ENV="${NP_RUNTIME_BACKUP_TLS_ENV:-$NP_RUN_WORK/tls.env}"
+OUT_ROOT="${NP_RUNTIME_BACKUP_OUT_ROOT:-$NP_RUN_EVIDENCE/runtime-backup}"
 MYSQL_BIN="${NP_MYSQL_BIN:-}"
 PSQL_BIN="${NP_PG_PSQL:-}"
 NP_BIN=""

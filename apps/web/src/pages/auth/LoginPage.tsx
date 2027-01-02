@@ -11,6 +11,7 @@ import { AuthShell } from '@/components/layout/Shells';
 import { Field } from '@/components/ui/Field';
 import { Alert } from '@/components/ui/Feedback';
 import { oauthErrorText } from './oauthErrors';
+import { safeNext } from './safeNext';
 
 type LoginResult = { user: User; must_change_password: boolean };
 
@@ -18,7 +19,7 @@ export function LoginPage() {
   useDocumentTitle('登录');
   const brand = useBranding();
   const [params] = useSearchParams();
-  const next = params.get('next') || '/';
+  const next = safeNext(params.get('next'));
   const navigate = useNavigate();
   const status = useAuthStore((s) => s.status);
 
@@ -59,6 +60,9 @@ export function LoginPage() {
     }
   }
 
+  const invalidUsername = error === '请输入用户名和密码' && !username;
+  const invalidPassword = error === '请输入用户名和密码' && !password;
+
   return (
     <AuthShell
       kicker="Auth / Sign in"
@@ -71,11 +75,11 @@ export function LoginPage() {
       }
     >
       <form onSubmit={submit} noValidate>
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && <div id="auth-form-error"><Alert tone="error">{error}</Alert></div>}
         {oauthError && <Alert tone="error">{oauthErrorText(oauthError)}</Alert>}
         <Field label="用户名" htmlFor="username" required>
           <input
-            id="username"
+            id="username" aria-required="true" aria-invalid={invalidUsername || undefined} aria-describedby={invalidUsername ? 'auth-form-error' : undefined}
             className="input"
             autoComplete="username"
             autoFocus
@@ -85,7 +89,7 @@ export function LoginPage() {
         </Field>
         <Field label="密码" htmlFor="password" required>
           <input
-            id="password"
+            id="password" aria-required="true" aria-invalid={invalidPassword || undefined} aria-describedby={invalidPassword ? 'auth-form-error' : undefined}
             type="password"
             className="input"
             autoComplete="current-password"

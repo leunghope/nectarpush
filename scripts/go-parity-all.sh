@@ -8,12 +8,13 @@
 #   bash scripts/go-parity-all.sh --replay        # explicit Go-only pinned replay (default)
 #
 # Environment:
-#   NP_PARITY_GO_PORT     Go API port                    (default 3200)
+#   NP_PARITY_GO_PORT     first Go API port              (default 3200; each
+#                         group takes the next free port so the managed run
+#                         never registers the same port twice)
 #   NP_SEED_PORT          port used while seeding the db (default 3199)
 #   NP_PARITY_UPSTREAM_PORT  channels-test fake upstream (default 3279; if that
 #                         port is busy the script tries 3280..3290 instead of
 #                         killing whatever is listening)
-#   NP_PARITY_KEEP=1      keep the temporary work directory (logs + fixtures)
 #
 # Fixtures are rebuilt from scratch on every run:
 #   seed.db                    scripts/go-parity/seed-db.sh
@@ -45,23 +46,26 @@ GO_PORT="${NP_PARITY_GO_PORT:-3200}"
 SEED_PORT="${NP_SEED_PORT:-3199}"
 FIXTURE_PORT=3399
 UPSTREAM_PORT="${NP_PARITY_UPSTREAM_PORT:-3279}"
+GO_PORT_CURSOR="$GO_PORT"
+GROUP_GO_PORT=""
 
+source "$ROOT_DIR/scripts/lifecycle.sh"
+np_enter parity "$@"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/np-parity-all.XXXXXX")" || exit 2
 FIXTURE_PID=""
 UPSTREAM_PID=""
 
 cleanup() {
-  [ -n "$FIXTURE_PID" ] && kill "$FIXTURE_PID" 2>/dev/null
-  [ -n "$UPSTREAM_PID" ] && kill "$UPSTREAM_PID" 2>/dev/null
-  [ -n "$FIXTURE_PID" ] && wait "$FIXTURE_PID" 2>/dev/null
-  [ -n "$UPSTREAM_PID" ] && wait "$UPSTREAM_PID" 2>/dev/null
-  if [ "${NP_PARITY_KEEP:-0}" = "1" ]; then
-    echo "[all] work directory kept: $TMP_DIR"
-  else
-    rm -rf "$TMP_DIR"
-  fi
+  local rc=$? pid
+  trap - EXIT
+  for pid in "$FIXTURE_PID" "$UPSTREAM_PID"; do
+    [[ -n "$pid" ]] || continue
+    np_lifecycle stop "$pid" || { [[ $rc != 0 ]] || rc=73; }
+  done
+  exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+np_exit_signals
 
 die() {
   echo "[all] ERROR: $*" >&2
@@ -70,6 +74,24 @@ die() {
 
 port_in_use() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+next_go_port() {
+  local candidate="$GO_PORT_CURSOR"
+  while [ "$candidate" -le 65535 ]; do
+    case "$candidate" in
+      "$FIXTURE_PORT"|"$UPSTREAM_PORT"|"$SEED_PORT") ;;
+      *)
+        if ! port_in_use "$candidate"; then
+          GO_PORT_CURSOR=$((candidate + 1))
+          GROUP_GO_PORT="$candidate"
+          return 0
+        fi
+        ;;
+    esac
+    candidate=$((candidate + 1))
+  done
+  return 1
 }
 
 wait_http() {
@@ -121,7 +143,7 @@ if port_in_use "$UPSTREAM_PORT"; then
 fi
 
 echo "[all] work dir: $TMP_DIR"
-echo "[all] mode=$mode go port=$GO_PORT seed port=$SEED_PORT"
+echo "[all] mode=$mode go port base=$GO_PORT seed port=$SEED_PORT"
 binary="$TMP_DIR/np-go"
 env -u GOROOT go -C apps/api-go build -o "$binary" ./cmd/np || die "Go build failed"
 seed_binary="$binary"
@@ -160,13 +182,23 @@ NP_UPSTREAM_BASE="http://127.0.0.1:$UPSTREAM_PORT" \
   >"$TMP_DIR/fixture-channels-test.log" 2>&1 || { tail -20 "$TMP_DIR/fixture-channels-test.log" >&2; die "channels-test fixture failed"; }
 
 # ---------------------------------------------------------------- servers
+FIXTURE_INTENT=$(np_lifecycle intent fixture "$FIXTURE_PORT") || exit 73
 python3 scripts/go-parity/fixture-server.py "$FIXTURE_PORT" \
   >"$TMP_DIR/fixture-server.log" 2>&1 &
 FIXTURE_PID=$!
+if ! np_lifecycle track fixture "$FIXTURE_PID" "$FIXTURE_PORT" --intent "$FIXTURE_INTENT"; then
+  np_lifecycle intent-close "$FIXTURE_INTENT" --reason start-failed >/dev/null 2>&1 || true
+  exit 73
+fi
 
+UPSTREAM_INTENT=$(np_lifecycle intent fixture "$UPSTREAM_PORT") || exit 73
 NP_UPSTREAM_PORT="$UPSTREAM_PORT" node scripts/go-parity/channels-test-upstream.cjs \
   >"$TMP_DIR/upstream.log" 2>&1 &
 UPSTREAM_PID=$!
+if ! np_lifecycle track fixture "$UPSTREAM_PID" "$UPSTREAM_PORT" --intent "$UPSTREAM_INTENT"; then
+  np_lifecycle intent-close "$UPSTREAM_INTENT" --reason start-failed >/dev/null 2>&1 || true
+  exit 73
+fi
 
 wait_http "http://127.0.0.1:$FIXTURE_PORT/release.json" "fixture-server" || die "fixture server failed to start"
 wait_http "http://127.0.0.1:$UPSTREAM_PORT/hook" "channels-test upstream" || die "upstream failed to start"
@@ -211,17 +243,19 @@ for g in "${groups[@]}"; do
 
   db="$(db_for_group "$g")"
   log="$TMP_DIR/group-$g.log"
+  next_go_port || die "no free Go API port at or above $GO_PORT"
+  group_go_port="$GROUP_GO_PORT"
   echo ""
-  echo "[all] === $g ($(basename "$db")) ==="
+  echo "[all] === $g ($(basename "$db"), go port $group_go_port) ==="
 
   if [ "$g" = "update" ]; then
     env -u APP_VERSION -u UPDATE_CHECK_URL \
       APP_VERSION=1.2.3 UPDATE_CHECK_URL="http://127.0.0.1:$FIXTURE_PORT/release.json" \
-      NP_PARITY_GO_PORT="$GO_PORT" \
+      NP_PARITY_GO_PORT="$group_go_port" \
       bash scripts/go-http-parity.sh "$db" "$g" replay "$binary" >"$log" 2>&1
   else
     env -u APP_VERSION -u UPDATE_CHECK_URL \
-      NP_PARITY_GO_PORT="$GO_PORT" \
+      NP_PARITY_GO_PORT="$group_go_port" \
       bash scripts/go-http-parity.sh "$db" "$g" replay "$binary" >"$log" 2>&1
   fi
 
@@ -260,7 +294,8 @@ for row in "${rows[@]}"; do
   printf '%s\n' "$row"
 done
 printf '%-18s %6s %6s %6s\n' "TOTAL" "$total_cases" "$total_pass" "$total_diff"
-echo "[all] logs: $TMP_DIR"
+printf '%s\n' "${rows[@]}" > "$NP_RUN_EVIDENCE/parity.txt" || exit 73
+echo "[all] evidence: $NP_RUN_EVIDENCE/parity.txt"
 
 if [ "${#failed_groups[@]}" -gt 0 ]; then
   echo "[all] FAILED groups: ${failed_groups[*]}" >&2

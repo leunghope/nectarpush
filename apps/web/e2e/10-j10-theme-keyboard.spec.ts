@@ -81,7 +81,8 @@ test('J10c 纯键盘：跳过链接 / 焦点可见 / Esc 关闭弹窗', async ({
 
   // 3) Esc closes the destructive-confirm dialog and returns focus context.
   await page.goto('/messages');
-  await page.getByRole('button', { name: '清空', exact: true }).click();
+  await page.locator('.messages-more summary').click();
+  await page.getByRole('button', { name: '清空我的消息', exact: true }).click();
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toBeVisible();
   await page.waitForTimeout(120);

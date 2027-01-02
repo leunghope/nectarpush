@@ -3,7 +3,7 @@
 # three per-engine E2E rounds. See scripts/verify-db-fixture.mjs for details.
 #
 # Required admin URLs (provisioning-only credentials; the account needs
-# DROP/CREATE DATABASE and DROP/CREATE USER/ROLE plus GRANT on the target
+# CREATE DATABASE and CREATE USER/ROLE plus GRANT on the target
 # server, and the server must be loopback unless NP_FIXTURE_ALLOW_REMOTE=1):
 #   NP_DB_ADMIN_MYSQL_URL, NP_DB_ADMIN_POSTGRES_URL
 #   (fallback aliases: NP_INTEGRATION_MYSQL_URL, NP_INTEGRATION_POSTGRES_URL)
@@ -30,10 +30,12 @@
 # only in the mode-0600 env file and are not printed by the script.
 # Do not print or commit the file: it contains test credentials.
 # NP_RUNTIME_* and NP_TLS_* (8 TLS variables) are produced separately by:
-#   NP_TLS_KEEP=1 bash scripts/test-db-tls.sh --runtime --env-out /tmp/np-tls.env
+#   Within a managed job: NP_TLS_KEEP=1 bash scripts/test-db-tls.sh --runtime --env-out "$NP_RUN_WORK/tls.env"
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/lifecycle.sh"
+np_enter test "$@"
 if ! command -v node >/dev/null 2>&1; then
   echo "[db-fixture] FAIL: node is required (not found on PATH)" >&2
   exit 1

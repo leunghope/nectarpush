@@ -38,7 +38,7 @@ test('J5 用户管理 + 系统设置', async ({ page }) => {
   // masked to ''), so the password-login switch renders as 开启 rather than 关闭.
   const pwdRow = page.locator('section#auth').locator('.setting-row', { hasText: '密码登录' }).first();
   await expect(pwdRow.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
-  await expect(pwdRow.getByRole('switch')).toHaveAttribute('aria-label', '开启');
+  await expect(pwdRow.getByRole('switch')).toHaveAttribute('aria-label', '密码登录：开启');
 
   await page.reload();
   const reloaded = page.locator('section#general');

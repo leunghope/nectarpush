@@ -1,6 +1,5 @@
-import { useSendMessage } from '@/hooks/sendMessage';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
 import { errMessage } from '@/lib/errors';
@@ -8,6 +7,7 @@ import { formatDate, formatLatency, DELIVERY_STATUS_LABEL, DELIVERY_STATUS_TONE,
 import { renderContent } from '@/lib/markdown';
 import { useDocumentTitle } from '@/hooks/misc';
 import { toast } from '@/stores/ui';
+import { SendFailure, sendErrorMessage, useSendMessage, type SendOutcomeInfo } from '@/hooks/sendMessage';
 import { Modal, useConfirm } from '@/components/ui/Modal';
 import type { MessageDetail, MessageDelivery, RenderMode } from '@nectarpush/shared';
 import { PageHead, Alert, SkeletonRows, Empty } from '@/components/ui/Feedback';
@@ -15,16 +15,23 @@ import { Field, Segmented, Badge } from '@/components/ui/Field';
 import { MessageStatusBadge } from '@/components/ui/StatusBadge';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Icon } from '@/components/ui/Icon';
+import { analyzeMessageRetry, buildMessagePatch, initialEditForm, type MessageEditForm } from './messageDetail';
+import { TrackingFallback } from '@/components/biz/SavedTracking';
 
 export function MessageDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const deliver = useSendMessage();
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const listHref = (location.state as { from?: string } | null)?.from || '/messages';
   const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState<MessageEditForm | null>(null);
+  const [editErrors, setEditErrors] = useState<{ url?: string; form?: string }>({});
   const [busy, setBusy] = useState(false);
   const [viewDelivery, setViewDelivery] = useState<MessageDelivery | null>(null);
+  const [resendResult, setResendResult] = useState<{ info: SendOutcomeInfo; error?: string } | null>(null);
 
   const detailQ = useQuery({
     queryKey: ['message', id],
@@ -39,19 +46,13 @@ export function MessageDetailPage() {
   const msg = detailQ.data;
   useDocumentTitle(msg ? msg.title || '消息详情' : '消息详情');
 
-  const [form, setForm] = useState({ title: '', description: '', content: '', url: '', render_mode: 'markdown' as RenderMode });
-
+  // Navigating to another message resets any in-progress edit / feedback.
   useEffect(() => {
-    if (msg) {
-      setForm({
-        title: msg.title ?? '',
-        description: msg.description ?? '',
-        content: msg.content ?? '',
-        url: msg.url ?? '',
-        render_mode: msg.render_mode,
-      });
-    }
-  }, [msg]);
+    setEditing(false);
+    setForm(null);
+    setEditErrors({});
+    setResendResult(null);
+  }, [id]);
 
   if (detailQ.isLoading) {
     return (
@@ -71,7 +72,7 @@ export function MessageDetailPage() {
         <PageHead title="消息详情" />
         <Alert tone="error">加载失败：{errMessage(detailQ.error)}</Alert>
         <div style={{ marginTop: 16 }}>
-          <Link className="btn" to="/messages">
+          <Link className="btn" to={listHref}>
             返回列表
           </Link>
         </div>
@@ -80,15 +81,35 @@ export function MessageDetailPage() {
   }
 
   const editable = msg.status === 'pending' || msg.status === 'failed';
-  const failedDeliveries = msg.deliveries.filter((d) => d.status === 'failed');
+  const retry = analyzeMessageRetry(msg);
   const isGroup = msg.channel_type === 'group';
 
+  function startEdit() {
+    if (!msg) return;
+    setForm(initialEditForm(msg));
+    setEditErrors({});
+    setResendResult(null);
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    setEditing(false);
+    setForm(null);
+    setEditErrors({});
+  }
+
   async function resend() {
+    if (editing) return;
     setBusy(true);
     try {
-      await deliver(api.POST('/api/messages/{id}/resend', { params: { path: { id: Number(id) } } }), '已重新发送');
+      const info = await deliver(
+        api.POST('/api/messages/{id}/resend', { params: { path: { id: Number(id) } } }),
+        '已重新发送',
+      );
+      setResendResult({ info });
     } catch (err) {
-      toast.error(errMessage(err));
+      if (err instanceof SendFailure) setResendResult({ info: err.info, error: err.message });
+      toast.error(sendErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -102,11 +123,11 @@ export function MessageDetailPage() {
         api.POST('/api/messages/{id}/retry', { params: { path: { id: Number(id) } } }),
       );
       qc.setQueryData(['message', id], updated);
-      qc.invalidateQueries({ queryKey: ['messages'] });
+      void qc.invalidateQueries({ queryKey: ['messages'] });
       if (updated.status === 'success') toast.success('失败项已重试成功');
       else toast.warning('已重试失败项，仍有通道未成功');
     } catch (err) {
-      toast.error(errMessage(err));
+      toast.error(sendErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -118,75 +139,155 @@ export function MessageDetailPage() {
     try {
       await call(api.DELETE('/api/messages/{id}', { params: { path: { id: Number(id) } } }));
       toast.success('已删除');
-      qc.invalidateQueries({ queryKey: ['messages'] });
-      navigate('/messages', { replace: true });
+      void qc.invalidateQueries({ queryKey: ['messages'] });
+      navigate(listHref, { replace: true });
     } catch (err) {
       toast.error(errMessage(err));
     }
   }
 
   async function save() {
-    setBusy(true);
-    try {
-      await call(api.PATCH('/api/messages/{id}', {
-        params: { path: { id: Number(id) } },
-        body: {
-          title: form.title || undefined,
-          description: form.description || undefined,
-          content: form.content || undefined,
-          url: form.url || undefined,
-          render_mode: form.render_mode,
-        },
-      }));
-      toast.success('已保存');
+    if (!msg || !form) return;
+    const { patch, errors } = buildMessagePatch(msg, form);
+    if (errors.url) {
+      setEditErrors({ url: errors.url });
+      return;
+    }
+    if (Object.keys(patch).length === 0) {
+      setEditErrors({});
       setEditing(false);
-      qc.invalidateQueries({ queryKey: ['message', id] });
-      qc.invalidateQueries({ queryKey: ['messages'] });
+      setForm(null);
+      toast.info('没有需要保存的更改');
+      return;
+    }
+    setBusy(true);
+    setEditErrors({});
+    try {
+      const updated = await call<MessageDetail>(
+        api.PATCH('/api/messages/{id}', {
+          params: { path: { id: Number(id) } },
+          body: patch,
+        }),
+      );
+      qc.setQueryData(['message', id], updated);
+      void qc.invalidateQueries({ queryKey: ['messages'] });
+      setEditing(false);
+      setForm(null);
+      toast.success('已保存');
     } catch (err) {
-      toast.error(errMessage(err));
+      const message = errMessage(err);
+      setEditErrors({ form: message });
+      toast.error(message);
     } finally {
       setBusy(false);
     }
   }
+
+  const resendInfo = resendResult?.info ?? null;
+  const resendError = resendResult?.error;
+  const resendDetailId = resendInfo?.detailId ?? null;
 
   return (
     <>
       <PageHead
         eyebrow="Work / Messages"
         title={msg.title || '（无标题）'}
-        description={`消息 ID · ${msg.uuid}`}
+        description={`公开 UUID · ${msg.uuid}`}
         actions={
           <>
+            <Link className="btn" to={listHref}>
+              <Icon name="chevron-left" className="icon-sm" /> 返回列表
+            </Link>
             {editable && !editing && (
-              <button className="btn" onClick={() => setEditing(true)}>
+              <button className="btn" onClick={startEdit}>
                 <Icon name="edit" /> 编辑
               </button>
             )}
             <Link className="btn" to={`/message/${msg.uuid}`} target="_blank" rel="noreferrer">
               <Icon name="external" /> 查看公开链接
             </Link>
-            <button className="btn btn-primary" onClick={resend} disabled={busy}>
+            <button
+              className="btn"
+              onClick={resend}
+              disabled={busy || editing}
+              title={
+                editing
+                  ? '请先保存或取消编辑，未保存的修改不会用于重新发送'
+                  : '会创建新消息记录并再次通知全部目标（包括此前已成功的目标）'
+              }
+            >
               <Icon name="refresh" /> 重新发送
             </button>
+            {retry.canRetry && !editing && (
+              <button
+                className="btn btn-primary"
+                onClick={retryFailed}
+                disabled={busy}
+                title="仅重发失败的投递项，保留原消息与 UUID，不会重复通知已成功的目标"
+              >
+                重试失败项（{retry.retryableFailed.length}）
+              </button>
+            )}
           </>
         }
       />
 
-      {failedDeliveries.length > 0 && (
-        <Alert
-          tone="warning"
-          actions={
-            <button className="btn btn-sm" onClick={retryFailed} disabled={busy}>
-              重试失败项（{failedDeliveries.length}）
-            </button>
-          }
-        >
-          有 {failedDeliveries.length} 个通道投递失败：{failedDeliveries.map((d) => d.channel_name).join('、')}。
+      {resendInfo && (
+        resendInfo.saved ? (
+          <Alert
+            tone={
+              resendError || resendInfo.status === 'failed'
+                ? 'error'
+                : resendInfo.status === 'partial'
+                  ? 'warning'
+                  : 'success'
+            }
+            actions={
+              resendDetailId && resendDetailId !== Number(id) ? (
+                <Link className="btn btn-sm" to={`/messages/${resendDetailId}`}>
+                  查看新消息
+                </Link>
+              ) : !resendDetailId ? (
+                <Link className="btn btn-sm" to="/messages">
+                  查看消息列表
+                </Link>
+              ) : undefined
+            }
+          >
+            {resendError
+              ? `重新发送失败：${resendError}。已创建新的失败记录，原消息保留不变。`
+              : resendInfo.status === 'partial'
+                ? '已创建新消息记录，部分通道发送失败，请在新记录中查看失败项。'
+                : resendInfo.status === 'async_pending' || resendInfo.status === 'pending'
+                  ? '已创建新消息记录，投递尚未完成。'
+                  : '已创建新消息记录，原消息保留不变。'}
+            {!resendDetailId && <TrackingFallback uuid={resendInfo.uuid} />}
+          </Alert>
+        ) : (
+          <Alert tone={resendError ? 'error' : 'info'}>
+            {resendError
+              ? `重新发送失败：${resendError}`
+              : '重新发送未保存记录（当前账号没有消息持久化权限或系统未开启消息持久化），不会出现在消息历史中。'}
+          </Alert>
+        )
+      )}
+
+      {retry.failedDeliveries.length > 0 && (
+        <Alert tone="warning">
+          有 {retry.failedDeliveries.length} 个通道投递失败：{retry.failedDeliveries.map((d) => d.channel_name).join('、')}。
+          {retry.mixedDeletedNotice && <div>{retry.mixedDeletedNotice}</div>}
+          {retry.notice && !retry.canRetry && <div>{retry.notice}</div>}
         </Alert>
       )}
-      {msg.status === 'partial' && failedDeliveries.length === 0 && (
-        <Alert tone="info">该消息由旧版本发送，投递明细为汇总记录，无法单独重试失败项。</Alert>
+      {retry.notice && retry.failedDeliveries.length === 0 && <Alert tone="info">{retry.notice}</Alert>}
+
+      {editing && (
+        <Alert tone="info">当前正在编辑，未保存的修改不会用于重新发送或重试；请先保存或取消。</Alert>
       )}
+
+      <p className="muted-text" style={{ marginBottom: 14 }}>
+        「重试失败项」只重发失败的投递明细，保留原消息与 UUID，不会重复通知已成功的目标；「重新发送」会创建新消息记录（开启持久化时）并再次通知全部目标，包括此前已成功的目标。
+      </p>
 
       <div className="grid-2">
         <section className="panel">
@@ -200,33 +301,60 @@ export function MessageDetailPage() {
             </div>
           </div>
           <div className="panel-body">
-            {editing ? (
+            {editing && form ? (
               <div className="stack">
+                {editErrors.form && <Alert tone="error">{editErrors.form}</Alert>}
                 <Field label="标题" htmlFor="m-title" hint="TITLE">
-                  <input id="m-title" className="input" value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
+                  <input
+                    id="m-title"
+                    className="input"
+                    value={form.title}
+                    onChange={(e) => setForm((f) => (f ? { ...f, title: e.target.value } : f))}
+                  />
                 </Field>
                 <Field label="渲染格式" htmlFor="m-mode" hint="FORMAT">
                   <Segmented<RenderMode>
                     ariaLabel="渲染格式"
                     value={form.render_mode}
                     options={(Object.keys(RENDER_MODE_LABEL) as RenderMode[]).map((m) => ({ value: m, label: RENDER_MODE_LABEL[m] }))}
-                    onChange={(v) => setForm((f) => ({ ...f, render_mode: v }))}
+                    onChange={(v) => setForm((f) => (f ? { ...f, render_mode: v } : f))}
                   />
                 </Field>
-                <Field label="内容" htmlFor="m-content" hint="MARKDOWN">
-                  <textarea id="m-content" className="textarea" rows={12} value={form.content} onChange={(e) => setForm((f) => ({ ...f, content: e.target.value }))} />
+                <Field label="内容" htmlFor="m-content" hint={RENDER_MODE_LABEL[form.render_mode] ?? form.render_mode}>
+                  <textarea
+                    id="m-content"
+                    className="textarea"
+                    rows={12}
+                    value={form.content}
+                    onChange={(e) => setForm((f) => (f ? { ...f, content: e.target.value } : f))}
+                  />
                 </Field>
                 <Field label="描述" htmlFor="m-desc" hint="DESCRIPTION">
-                  <input id="m-desc" className="input" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
+                  <input
+                    id="m-desc"
+                    className="input"
+                    value={form.description}
+                    onChange={(e) => setForm((f) => (f ? { ...f, description: e.target.value } : f))}
+                  />
                 </Field>
-                <Field label="跳转链接" htmlFor="m-url" hint="URL">
-                  <input id="m-url" className="input" value={form.url} onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} placeholder="https://" />
+                <Field label="跳转链接" htmlFor="m-url" hint="URL" error={editErrors.url}>
+                  <input
+                    id="m-url"
+                    className="input"
+                    value={form.url}
+                    onChange={(e) => setForm((f) => (f ? { ...f, url: e.target.value } : f))}
+                    placeholder="https://"
+                  />
                 </Field>
+                {(msg.url ?? '') !== '' && (
+                  <p className="field-help">跳转链接不支持清空：保留原值即不修改；留空保存会被拒绝。</p>
+                )}
                 <div className="form-actions">
-                  <button className="btn" onClick={() => setEditing(false)} disabled={busy}>
+                  <button className="btn" type="button" onClick={cancelEdit} disabled={busy}>
                     取消
                   </button>
-                  <button className="btn btn-primary" onClick={save} disabled={busy}>
+                  <span className="spacer" />
+                  <button className="btn btn-primary" type="button" onClick={save} disabled={busy}>
                     {busy ? '保存中…' : '保存'}
                   </button>
                 </div>
@@ -270,8 +398,15 @@ export function MessageDetailPage() {
                 <dd className="mono-ellipsis">{msg.to || '—'}</dd>
               </div>
               <div>
-                <dt>消息 ID</dt>
-                <dd className="mono-ellipsis">{msg.uuid}</dd>
+                <dt>内部 ID</dt>
+                <dd className="mono">{msg.id}</dd>
+              </div>
+              <div>
+                <dt>公开 UUID</dt>
+                <dd>
+                  <span className="mono-ellipsis">{msg.uuid}</span>
+                  <CopyButton value={msg.uuid} showLabel={false} />
+                </dd>
               </div>
               <div>
                 <dt>公开链接</dt>
@@ -302,7 +437,7 @@ export function MessageDetailPage() {
             </div>
           </div>
           <div className="table-scroll">
-            <table className="data-table">
+            <table className="data-table responsive-table">
               <thead>
                 <tr>
                   <th>通道</th>
@@ -322,12 +457,19 @@ export function MessageDetailPage() {
                 ) : (
                   msg.deliveries.map((d: MessageDelivery) => (
                     <tr key={d.id}>
-                      <td>{d.channel_name}</td>
-                      <td className="mono-ellipsis">{msg.to || '—'}</td>
-                      <td>
+                      <td data-label="通道" className="record-title">
+                        {d.channel_name}
+                        {d.channel_id === null && (
+                          <span className="tag tag-warning" style={{ marginLeft: 6 }}>
+                            通道已删除
+                          </span>
+                        )}
+                      </td>
+                      <td data-label="接收目标" className="mono-ellipsis">{msg.to || '—'}</td>
+                      <td data-label="状态" className="record-status">
                         <Badge tone={DELIVERY_STATUS_TONE[d.status]}>{DELIVERY_STATUS_LABEL[d.status]}</Badge>
                       </td>
-                      <td style={{ maxWidth: 360 }}>
+                      <td data-label="响应 / 错误" style={{ maxWidth: 360 }}>
                         {d.error ? (
                           <span className="cell-action">
                             <span className="mono-ellipsis text-danger" title={d.error}>
@@ -341,7 +483,7 @@ export function MessageDetailPage() {
                           <span className="muted-text">—</span>
                         )}
                       </td>
-                      <td>{formatLatency(d.latency_ms)}</td>
+                      <td data-label="耗时">{formatLatency(d.latency_ms)}</td>
                     </tr>
                   ))
                 )}

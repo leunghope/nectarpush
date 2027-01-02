@@ -98,6 +98,19 @@ if (checkConfigOnly) {
   process.exit(0);
 }
 
+const manager = join(REPO_ROOT, 'scripts/lifecycle.py');
+if (!env.NP_RUN_ID || (mode === 'fresh' && env.NP_RUN_PURPOSE !== 'e2e')) {
+  const supervised = spawnSync('python3', [
+    '-B', manager, 'run', '--purpose', mode === 'fresh' ? 'e2e' : 'test',
+    '--', process.execPath, fileURLToPath(import.meta.url), ...rawArgs,
+  ], { stdio: 'inherit' });
+  if (supervised.error) fail(supervised.error.message);
+  process.exit(supervised.status ?? 73);
+}
+if (spawnSync('python3', ['-B', manager, 'check'], { env, stdio: 'inherit' }).status !== 0) {
+  fail('resource ownership check failed');
+}
+
 if (mode === 'prebuilt') {
   const missing = [];
   if (!existsSync(join(WEB_DIST, 'index.html'))) missing.push('apps/web/dist/index.html');

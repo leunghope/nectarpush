@@ -42,6 +42,7 @@ while IFS= read -r -d '' f; do
   fi
 done < <(git ls-files -z docs)
 rm -- scripts/publish-github.sh
+rm -- deploy/test_publish_candidate.py
 while IFS= read -r -d '' f; do
   case "$f" in
     PROJECT_INDEX.md|AGENTS.md|AGENTS.md.bak-*) rm -f -- "$f" ;;

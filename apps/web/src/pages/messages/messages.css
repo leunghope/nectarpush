@@ -1,0 +1,120 @@
+/* 消息页样板。所有视觉变体限定在本页，确认后再提取公共规范。 */
+.messages-page {
+  --ink-3: var(--ink-2);
+  --messages-control-line: #8b897f;
+  min-width: 0;
+}
+[data-theme="dark"] .messages-page { --messages-control-line: #858177; }
+.messages-page .page-head { align-items: center; margin-bottom: 28px; }
+.messages-page .page-head h1 { font-family: var(--font-serif); font-size: 32px; line-height: 1.3; letter-spacing: 0; }
+.messages-page .page-head .eyebrow { font-size: 11px; }
+.messages-page .page-head p:not(.eyebrow) { font-size: 13px; line-height: 1.7; }
+.messages-page .page-actions { flex-shrink: 0; }
+.messages-page .btn { min-height: 44px; }
+.messages-page .messages-more { position: relative; }
+.messages-page .messages-more summary { list-style: none; user-select: none; border-color: var(--messages-control-line); }
+.messages-page .messages-more summary::-webkit-details-marker { display: none; }
+.messages-page .messages-more[open] summary { background: var(--hover); }
+.messages-page .messages-menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 20;
+  width: 250px; max-width: calc(100vw - 48px); padding: 6px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+  background: var(--raised); box-shadow: var(--shadow-sm);
+}
+.messages-page .messages-menu p { margin: 6px 10px; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+.messages-page .messages-menu button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
+  padding: 8px 10px; border: 0; border-radius: var(--radius-xs);
+  color: var(--danger); background: transparent; text-align: left; font-size: 13px; cursor: pointer;
+}
+.messages-page .messages-menu button:hover { background: var(--danger-soft); }
+.messages-page .messages-panel { overflow: visible; }
+.messages-page .messages-panel-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px 20px 0;
+}
+.messages-page .messages-panel-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.messages-page .messages-result { margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--ink-2); }
+.messages-page .messages-order { color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+.messages-page .messages-heading-actions { display: flex; align-items: center; gap: 12px; }
+.messages-page .messages-toolbar {
+  display: flex; align-items: flex-end; gap: 12px; padding: 8px 20px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.messages-page .messages-filter { display: grid; gap: 7px; min-width: 0; }
+.messages-page .messages-filter > label { font-size: 12px; color: var(--ink-2); font-weight: 500; }
+.messages-page .messages-search { flex: 1; }
+.messages-page .messages-toolbar .toolbar-search { width: 100%; min-width: 0; height: 44px; padding: 0; border: 0; background: transparent; }
+.messages-page .messages-toolbar .input,
+.messages-page .messages-toolbar .select {
+  min-height: 44px; height: 44px; font-size: 13px; border: 1px solid var(--messages-control-line); background-color: var(--raised);
+}
+.messages-page .messages-toolbar .input::placeholder { color: var(--ink-2); }
+.messages-page .messages-toolbar .select { width: 140px; }
+.messages-page .messages-refresh { flex-shrink: 0; border-color: var(--messages-control-line); }
+.messages-page .messages-table { min-width: 0; table-layout: fixed; }
+.messages-page .messages-table th { padding: 12px 16px; font-family: var(--font-sans); font-size: 12px; letter-spacing: 0; color: var(--ink-2); }
+.messages-page .messages-table td { padding: 12px 16px; font-size: 13px; overflow-wrap: anywhere; }
+.messages-page .messages-table th:last-child { text-align: right; }
+.messages-page .messages-table .title-link { font-size: 14px; font-weight: 600; line-height: 1.65; overflow-wrap: anywhere; }
+.messages-page .messages-uuid { display: block; margin-top: 4px; color: var(--ink-2); font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.messages-page .messages-table .badge { min-height: 25px; font-family: var(--font-sans); font-size: 11px; }
+.messages-page .messages-target-value { display: block; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
+.messages-page .messages-time { font-variant-numeric: tabular-nums; font-size: 12px; line-height: 1.65; }
+.messages-page .messages-view { text-align: right; }
+.messages-page .messages-table .messages-view a {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px;
+  font-size: 13px; white-space: nowrap; border-radius: var(--radius-xs);
+}
+.messages-page .messages-view a:hover { background: var(--accent-soft); }
+.messages-page .messages-mobile-label { display: none; }
+.messages-page .table-foot { padding: 14px 20px; color: var(--ink-2); font-size: 12px; flex-wrap: wrap; }
+.messages-page .pager button { min-width: 44px; min-height: 44px; font-size: 12px; }
+.messages-page .pager button.active { border-color: var(--messages-control-line); }
+.messages-page .pager button:disabled { opacity: 0.5; cursor: default; }
+.messages-page .messages-state { padding: 24px; }
+.messages-page .messages-state .alert { margin-bottom: 0; }
+.messages-page :is(button, a, input, select, summary):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+@media (max-width: 1279px) {
+  .messages-page .page-head { align-items: flex-start; flex-wrap: wrap; gap: 18px; }
+  .messages-page .messages-toolbar { flex-wrap: wrap; }
+  .messages-page .messages-search { flex: 1 1 240px; }
+  .messages-page .messages-table td, .messages-page .messages-table th { padding-left: 12px; padding-right: 12px; }
+}
+@media (max-width: 767px) {
+  .messages-page .page-head { display: block; margin-bottom: 22px; }
+  .messages-page .page-head h1 { font-size: 28px; }
+  .messages-page .page-actions { display: flex; margin: 18px 0 0; padding: 0; width: 100%; }
+  .messages-page .messages-create { flex: 1; }
+  .messages-page .messages-panel-heading { padding: 12px 16px 0; }
+  .messages-page .messages-order { display: none; }
+  .messages-page .messages-result { margin-left: 8px; }
+  .messages-page .messages-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 12px; padding: 12px 16px 18px; }
+  .messages-page .messages-search { grid-column: 1 / -1; }
+  .messages-page .messages-toolbar .select { width: 100%; }
+  .messages-page .messages-toolbar > .btn { grid-column: 1 / -1; }
+  .messages-page .messages-table, .messages-page .messages-table tbody { display: block; }
+  .messages-page .messages-table colgroup { display: none; }
+  .messages-page .messages-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .messages-page .messages-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 18px 16px 12px; border-bottom: 1px solid var(--line); }
+  .messages-page .messages-table tbody tr:last-child { border-bottom: 0; }
+  .messages-page .messages-table tbody td { display: block; min-width: 0; padding: 0; border: 0; }
+  .messages-page .messages-title { grid-column: 1 / -1; grid-row: 1; }
+  .messages-page .messages-table .title-link { font-size: 15px; }
+  .messages-page .messages-uuid { font-size: 10px; }
+  .messages-page .messages-status { grid-column: 2; grid-row: 2; align-self: center; }
+  .messages-page .messages-channel { grid-column: 1; grid-row: 2; align-self: center; }
+  .messages-page .messages-target { grid-column: 1 / -1; grid-row: 3; }
+  .messages-page .messages-target-value { display: inline; white-space: normal; overflow-wrap: anywhere; }
+  .messages-page .messages-time { grid-column: 1; grid-row: 4; align-self: center; }
+  .messages-page .messages-view { grid-column: 2; grid-row: 4; }
+  .messages-page .messages-table .messages-view a { min-height: 44px; margin-right: -8px; }
+  .messages-page .messages-mobile-label { display: inline; margin-right: 8px; color: var(--ink-2); font-size: 12px; }
+  .messages-page .messages-table tbody .messages-state-row { display: block; padding: 0; }
+  .messages-page .messages-table tbody .messages-state-cell { padding: 0; }
+  .messages-page .table-foot { gap: 12px; padding: 14px 16px; }
+  .messages-page .pager { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .messages-page * { transition: none; }
+}

@@ -57,6 +57,10 @@ export function ForcedPasswordChangePage() {
     useAuthStore.getState().markAnonymous();
   }
 
+  const invalidOldPassword = error === '请填写当前密码与新密码' && !oldPassword;
+  const invalidPassword = (error === '请填写当前密码与新密码' && !password) || (error === '新密码长度需为 8–20 位' && (password.length < 8 || password.length > 20));
+  const invalidConfirm = error === '两次输入的新密码不一致' && password !== confirm;
+
   return (
     <div className="auth-shell">
       <div className="auth-top">
@@ -73,10 +77,10 @@ export function ForcedPasswordChangePage() {
             当前账户（{user?.username ?? '当前用户'}）使用初始密码，出于安全考虑必须先修改密码才能继续使用。
           </p>
           <form className="auth-form" onSubmit={submit} noValidate>
-            {error && <Alert tone="error">{error}</Alert>}
+            {error && <div id="auth-form-error"><Alert tone="error">{error}</Alert></div>}
             <Field label="当前密码" htmlFor="old_password" required>
               <input
-                id="old_password"
+                id="old_password" aria-required="true" aria-invalid={invalidOldPassword || undefined} aria-describedby={invalidOldPassword ? 'auth-form-error' : undefined}
                 type="password"
                 className="input"
                 autoComplete="current-password"
@@ -87,7 +91,7 @@ export function ForcedPasswordChangePage() {
             </Field>
             <Field label="新密码" htmlFor="password" hint="8–20 位" required>
               <input
-                id="password"
+                id="password" aria-required="true" aria-invalid={invalidPassword || undefined} aria-describedby={invalidPassword ? 'auth-form-error' : undefined}
                 type="password"
                 className="input"
                 autoComplete="new-password"
@@ -97,7 +101,7 @@ export function ForcedPasswordChangePage() {
             </Field>
             <Field label="确认新密码" htmlFor="confirm" required>
               <input
-                id="confirm"
+                id="confirm" aria-required="true" aria-invalid={invalidConfirm || undefined} aria-describedby={invalidConfirm ? 'auth-form-error' : undefined}
                 type="password"
                 className="input"
                 autoComplete="new-password"

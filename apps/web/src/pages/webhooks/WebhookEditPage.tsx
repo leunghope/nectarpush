@@ -11,6 +11,7 @@ import { PageHead, Alert, SkeletonRows } from '@/components/ui/Feedback';
 import { Field, Switch } from '@/components/ui/Field';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Icon } from '@/components/ui/Icon';
+import './webhook-journey.css';
 import {
   defaultExtractRows,
   newExtractRow,
@@ -122,7 +123,7 @@ export function WebhookEditPage() {
       <PageHead
         eyebrow="Connect / Webhooks"
         title={isEdit ? '编辑 Webhook' : '新建 Webhook'}
-        description={isEdit && w ? `短链 /webhook/${w.link}` : 'Webhook 提供固定的免鉴权触发链接，收到 POST 请求后按规则转发到目标通道。'}
+        description="接收外部事件，按规则构造消息并转发至目标通道。触发链接免鉴权，请像凭据一样妥善保管。"
         actions={
           <>
             <Link className="btn btn-ghost" to="/webhooks">返回列表</Link>
@@ -172,10 +173,11 @@ export function WebhookEditPage() {
 
             {isEdit && w && (
               <Field label="完整触发地址" htmlFor="wh-trigger" hint="TRIGGER URL">
-                <div className="row-gap">
-                  <span id="wh-trigger" className="mono-ellipsis mono" style={{ flex: 1 }}>{w.trigger_url}</span>
-                  <CopyButton value={w.trigger_url} showLabel={false} className="icon-btn" />
+                <div className="row-gap webhook-address webhook-address-detail">
+                  <span id="wh-trigger" className="mono-ellipsis mono webhook-address-text">{w.trigger_url}</span>
+                  <CopyButton value={w.trigger_url} label="复制完整触发地址" />
                 </div>
+                <p className="field-help">任何持有此地址的人都可以触发消息，请勿公开分享。</p>
               </Field>
             )}
 
@@ -205,7 +207,7 @@ export function WebhookEditPage() {
               左侧填写变量名（字母、数字、下划线），右侧填写请求体中的 JSONPath，例如{' '}
               <code>$.head_commit.message</code>。变量名可在下方构造规则中用 <code>$变量</code> 引用。
             </p>
-            <div className="rule-editor">
+            <div className="rule-editor webhook-rule-editor">
               {extractRows.length > 0 && (
                 <div className="rule-head" aria-hidden="true">
                   <span>变量名</span>

@@ -1,16 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LoginPage } from './LoginPage';
 import { useAuthStore } from '@/stores/auth';
 
-function renderPage() {
+function CurrentLocation() {
+  const location = useLocation();
+  return <div data-testid="current-location">{location.pathname}{location.search}</div>;
+}
+
+function renderPage(initialEntry = '/login') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <LoginPage />
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="*" element={<CurrentLocation />} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -81,5 +89,22 @@ describe('LoginPage', () => {
     fireEvent.change(screen.getByLabelText(/密码/), { target: { value: '123456' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
     await waitFor(() => expect(useAuthStore.getState().status).toBe('must_change_password'));
+  });
+
+  it.each(['/login?next=//evil.com', '/login?next=/\\evil.com'])(
+    'redirects an authenticated user to the root for unsafe destination %s',
+    (entry) => {
+      useAuthStore.setState({ status: 'authenticated' });
+      renderPage(entry);
+
+      expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/$/);
+    },
+  );
+
+  it('preserves a safe destination for an authenticated user', () => {
+    useAuthStore.setState({ status: 'authenticated' });
+    renderPage('/login?next=%2Fmessages%3Fpage%3D2');
+
+    expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/messages\?page=2$/);
   });
 });

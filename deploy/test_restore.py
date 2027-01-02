@@ -1667,7 +1667,7 @@ class BackupScriptTests(DeployTestCase):
         self.assertIn("已停止容器 nectarpush-test 以保证备份一致性", proc.stderr)
         self.assertIn("容器 nectarpush-test 已恢复运行", proc.stderr)
         calls = self.docker_calls()
-        self.assertIn(["stop", "-t", "30", "nectarpush-test"], calls)
+        self.assertIn(["stop", "-t", "-1", "nectarpush-test"], calls)
         names = self.docker_call_names()
         self.assertLess(names.index("stop"), names.index("start"))
         self.assertGreaterEqual(names.count("inspect"), 3)

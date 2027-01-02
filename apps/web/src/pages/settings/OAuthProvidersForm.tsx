@@ -34,7 +34,7 @@ export function OAuthProvidersForm({
   callbackBase,
 }: {
   value: string;
-  onChange: (v: string) => void;
+  onChange: (v: string, drafts?: ProviderDraft[]) => void;
   callbackBase?: OAuth2CallbackBaseData;
 }) {
   const [providers, setProviders] = useState<ProviderDraft[]>(() => parseProviderDrafts(value));
@@ -57,7 +57,7 @@ export function OAuthProvidersForm({
     const json = serializeProviderDrafts(next);
     lastEmitted.current = json;
     setProviders(next);
-    onChange(json);
+    onChange(json, next);
   }
 
   function update(index: number, patch: Partial<ProviderDraft>) {

@@ -732,7 +732,7 @@ def audit_original(root: pathlib.Path, doc: dict, raw: str, check, run_local_scr
             check(f"{job_name}:container-image", image in jruns, image)
             check(f"{job_name}:creates-empty-db", "CREATE DATABASE ${DB};" in jruns and "CREATE TABLE" not in jruns)
             check(f"{job_name}:mask-password", "::add-mask::$PW" in jruns and "openssl rand -hex 24" in jruns)
-            check(f"{job_name}:cleanup-always", any(s.get("if") == "always()" and "docker rm -f" in str(s.get("run", "")) for s in j["steps"]))
+            check(f"{job_name}:cleanup-always", any(s.get("if") == "always()" and "python3 -B scripts/lifecycle.py ci-finish" in str(s.get("run", "")) for s in j["steps"]))
 
     dj = jobs["databases"]
     djenv = dj.get("env") or {}
@@ -749,7 +749,7 @@ def audit_original(root: pathlib.Path, doc: dict, raw: str, check, run_local_scr
     for image in ["mysql:8.4.2", "postgres:17.12"]:
         check("databases:image:" + image, image in druns)
     check("databases:random-creds-masked", druns.count("openssl rand -hex 24") == 2 and druns.count("::add-mask::") == 2)
-    check("databases:cleanup-always", any(s.get("if") == "always()" and "docker rm -f" in str(s.get("run", "")) and "NP_CI_TLS_ROOT" in str(s.get("run", "")) for s in dj["steps"]))
+    check("databases:cleanup-always", any(s.get("if") == "always()" and "python3 -B scripts/lifecycle.py ci-finish" in str(s.get("run", "")) and "NP_CI_TLS_ROOT" in str(s.get("run", "")) for s in dj["steps"]))
 
     pwd_lines = [ln.strip() for ln in raw.splitlines() if re.search(r"PASSWORD=|PASSWD=|pwd=", ln, re.I)]
     bad_pw = [ln for ln in pwd_lines if not re.search(r"(\$\{?[A-Za-z_]|openssl|PASSWORD=\"\$|PASSWORD=\$)", ln)]
@@ -830,7 +830,7 @@ def audit_original(root: pathlib.Path, doc: dict, raw: str, check, run_local_scr
     for needle in ["EXPECT_READONLY_ROOT=1", "NP_REQUIRE_CONTAINER=1", "--read-only", "--tmpfs /tmp", "--tmpfs /data", "uid=10001,gid=10001,mode=0750", "EXPECTED_COMMIT", "EXPECTED_VERSION", "test_go_entrypoint.sh"]:
         check("go-image-final-contract:" + needle, needle in gi_runs or needle in gi_json, needle)
     check("go-image-no-entrypoint-override-in-contract", "--entrypoint /bin/sh" in gi_runs and "--entrypoint /app/np" not in gi_runs)
-    check("go-image-default-pid1-step", "Default entrypoint PID 1 checks" in gi_json and "bash deploy/test_go_entrypoint.sh nectarpush-go:ci" in gi_runs and 'EXPECTED_VERSION="$expected_version" EXPECTED_COMMIT="$GITHUB_SHA"' in gi_runs)
+    check("go-image-default-pid1-step", "Default entrypoint PID 1 checks" in gi_json and 'bash deploy/test_go_entrypoint.sh nectarpush-go:"$NP_RUN_ID"' in gi_runs and 'EXPECTED_VERSION="$expected_version" EXPECTED_COMMIT="$GITHUB_SHA"' in gi_runs)
     check("test-compose-script-present", (root / "deploy/test_compose.py").is_file())
     check("entrypoint-script-present", (root / "deploy/test_go_entrypoint.sh").is_file())
 
@@ -1036,12 +1036,12 @@ def _mutate_ci_cases(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
     # E: TLS log root env removed from the provisioning step.
     m = rep(
         text,
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n"
-        "          NP_DB_TLS_LOG_DIR: ${{ runner.temp }}/np-ci-db-tls\n"
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n"
+        "          NP_DB_TLS_LOG_DIR: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls\n"
         "        run: |\n"
         "          set -euo pipefail\n"
         "          bash scripts/test-db-tls.sh",
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n"
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n"
         "        run: |\n"
         "          set -euo pipefail\n"
         "          bash scripts/test-db-tls.sh",
@@ -1056,10 +1056,10 @@ def _mutate_ci_cases(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
     m = rep(
         text,
         "          NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-real-db-evidence\n"
-        "          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env\n"
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n",
+        "          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env\n"
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n",
         "          NP_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/np-verify-real-db-evidence\n"
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n",
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n",
     )
     add(
         "real-db gate missing NP_CI_DB_ENV",
@@ -1161,12 +1161,12 @@ def _mutate_ci_cases(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
     # O: cleanup NP_CI_TLS_ROOT no longer matches provisioned root.
     m = rep(
         text,
-        "          NP_CI_TLS_ROOT: ${{ runner.temp }}/np-ci-db-tls\n"
-        "          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env\n"
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n",
-        "          NP_CI_TLS_ROOT: ${{ runner.temp }}/np-ci-db-tls-other\n"
-        "          NP_CI_DB_ENV: ${{ runner.temp }}/np-ci-db.env\n"
-        "          NP_CI_TLS_ENV: ${{ runner.temp }}/np-ci-tls.env\n",
+        "          NP_CI_TLS_ROOT: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls\n"
+        "          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env\n"
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n",
+        "          NP_CI_TLS_ROOT: ${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls-other\n"
+        "          NP_CI_DB_ENV: ${{ env.NP_RUN_WORK }}/np-ci-db.env\n"
+        "          NP_CI_TLS_ENV: ${{ env.NP_RUN_WORK }}/np-ci-tls.env\n",
     )
     add("cleanup TLS root mismatch", m, "databases-tls-log-root-cleanup-aligned")
 

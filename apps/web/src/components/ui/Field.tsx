@@ -58,11 +58,13 @@ export function Segmented<T extends string>({
   options,
   onChange,
   ariaLabel,
+  disabled,
 }: {
   value: T;
   options: { value: T; label: string }[];
   onChange: (v: T) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="seg" role="tablist" aria-label={ariaLabel}>
@@ -73,6 +75,7 @@ export function Segmented<T extends string>({
           role="tab"
           aria-selected={o.value === value}
           className={o.value === value ? 'active' : ''}
+          disabled={disabled}
           onClick={() => onChange(o.value)}
         >
           {o.label}

@@ -1,21 +1,128 @@
 name: Publish image
 
-# 什么时候构建并推送镜像：
-#   - 推送 v* 标签（发版）
-#   - 在 Actions 页面手动运行
+# 标签推送只进行本地镜像验证，不写入镜像仓库。
+# 只有手动选择 publish-image 才执行镜像推送；GitHub Release 另行授权。
 # 镜像地址：ghcr.io/<owner>/<repo>，同时提供 linux/amd64 与 linux/arm64。
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      action:
+        description: '验证或明确授权推送镜像'
+        required: true
+        type: choice
+        default: validate
+        options:
+          - validate
+          - publish-image
+      promote_latest:
+        description: '稳定版显式提升 latest，操作前必须核对独占写入权限'
+        required: true
+        type: boolean
+        default: false
+
+concurrency:
+  group: nectarpush-stable-release
+  cancel-in-progress: false
 
 env:
+  NP_ENVIRONMENT: ci
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  preflight:
+    name: Verify exact commit and release eligibility
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish-image'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: Collect and validate trusted release inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B deploy/release_collect.py
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+
+  validate:
+    name: Validate image without publishing (${{ matrix.platform }})
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'validate')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: Confirm native architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          python3 -B scripts/lifecycle.py docker-plan image
+      - uses: docker/setup-buildx-action@v3
+      - name: Build without registry writes
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.go
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: nectarpush-go:${{ env.NP_RUN_ID }}
+          labels: np.run=${{ env.NP_RUN_ID }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+      - name: Smoke-test local image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          docker run --rm -i --network none --read-only \
+            --tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m --entrypoint /bin/sh \
+            -e EXPECTED_VERSION="$version" -e EXPECTED_COMMIT="$GITHUB_SHA" \
+            -e EXPECT_READONLY_ROOT=1 "nectarpush-go:$NP_RUN_ID" -s < deploy/test_go_image.sh
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+
   build:
     name: Build ${{ matrix.platform }}
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish-image'
+    needs: [preflight]
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +140,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
 
       - name: Check native runner and release version
         env:
@@ -73,31 +182,74 @@ jobs:
 
       - name: Save digest
         run: |
-          mkdir -p /tmp/digests
+          mkdir -p "$NP_RUN_WORK/digests"
           digest='${{ steps.build.outputs.digest }}'
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          touch "/tmp/digests/${digest#sha256:}"
+          printf '%s\n' "$digest" > "$NP_RUN_WORK/digests/${{ matrix.arch }}"
+
+      - name: Verify published digest on native runner
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          image="${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
+          docker pull "$image"
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          version=$(node -p 'require("./package.json").version')
+          docker run --rm -i --network none --read-only \
+            --tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m --entrypoint /bin/sh \
+            -e EXPECTED_VERSION="$version" -e EXPECTED_COMMIT="$GITHUB_SHA" \
+            -e EXPECT_READONLY_ROOT=1 "$image" -s < deploy/test_go_image.sh
 
       - name: Upload digest
         uses: actions/upload-artifact@v4
         with:
           name: digest-${{ matrix.arch }}
-          path: /tmp/digests/*
+          path: ${{ env.NP_RUN_WORK }}/digests/*
           if-no-files-found: error
           retention-days: 1
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report publish failure
+        if: failure()
+        run: |
+          echo "::error title=Image publish failed::job=${{ github.job }} platform=${{ matrix.platform }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-build-${{ strategy.job-index }}
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
 
   merge:
     name: Publish multi-arch manifest
     needs: [build]
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       packages: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
       - name: Download digests
         uses: actions/download-artifact@v4
         with:
-          path: /tmp/digests
+          path: ${{ env.NP_RUN_WORK }}/digests
           pattern: digest-*
           merge-multiple: true
 
@@ -116,11 +268,18 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ inputs.promote_latest && startsWith(github.ref, 'refs/tags/v') }}
             type=sha,format=short,prefix=sha-
+
+      - name: Recheck release inputs immediately before manifest publication
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B deploy/release_collect.py
 
       - name: Create multi-arch manifest
         run: |
@@ -130,11 +289,13 @@ jobs:
           while IFS= read -r tag; do
             [ -n "$tag" ] && tag_args+=(-t "$tag")
           done <<< "${{ steps.meta.outputs.tags }}"
+          test "$(find "$NP_RUN_WORK/digests" -type f | wc -l | tr -d ' ')" = 2
           sources=()
-          for f in /tmp/digests/*; do
-            sources+=("${image}@sha256:$(basename "$f")")
+          for arch in amd64 arm64; do
+            digest=$(cat "$NP_RUN_WORK/digests/$arch")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            sources+=("${image}@$digest")
           done
-          test "${#sources[@]}" -eq 2
           echo "sources: ${sources[*]}"
           docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
 
@@ -143,3 +304,23 @@ jobs:
           first_tag=$(head -n1 <<< "${{ steps.meta.outputs.tags }}")
           echo "${{ steps.meta.outputs.tags }}"
           docker buildx imagetools inspect "$first_tag"
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Report publish failure
+        if: failure()
+        run: |
+          echo "::error title=Image publish failed::job=${{ github.job }} run=${{ github.run_id }}"
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-merge
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7

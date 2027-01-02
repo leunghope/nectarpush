@@ -34,7 +34,7 @@ export function AboutPage() {
           </p>
           <div className="divider" />
           {content ? (
-            <div className="article" dangerouslySetInnerHTML={{ __html: renderContent(content, 'markdown') }} />
+            <div className="article" style={{ overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: renderContent(content, 'markdown') }} />
           ) : (
             <Empty icon="info" title="关于内容尚未准备" description="管理员可在「其他设置 → 关于页面」中填写这段内容。" />
           )}
@@ -50,7 +50,7 @@ export function AboutPage() {
             </div>
             <div>
               <p className="eyebrow">STACK</p>
-              <p>NestJS · React · SQLite</p>
+              <p>Go · React · SQLite / MySQL / PostgreSQL</p>
             </div>
           </div>
           <div className="divider" />

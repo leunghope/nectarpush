@@ -3,11 +3,13 @@ import type { MessageDelivery, MessageSummary } from '@nectarpush/shared';
 
 export type SseStatus = 'connecting' | 'open' | 'reconnecting';
 
+export type SseOpenInfo = { reconnected: boolean };
+
 type SseHandlers = {
   onMessageCreated?: (msg: MessageSummary) => void;
   onDeliveryUpdated?: (delivery: MessageDelivery & { message_id?: number }) => void;
   /** Fired on every (re)connect — use to backfill missed events. */
-  onOpen?: () => void;
+  onOpen?: (info: SseOpenInfo) => void;
 };
 
 /**
@@ -24,12 +26,15 @@ export function useSse(handlers: SseHandlers, enabled = true): SseStatus {
     if (!enabled || typeof EventSource === 'undefined') return;
     let es: EventSource | null = null;
     let closedByUs = false;
+    let openedOnce = false;
 
     const connect = () => {
       es = new EventSource('/api/events', { withCredentials: true });
       es.onopen = () => {
+        const reconnected = openedOnce;
+        openedOnce = true;
         setStatus('open');
-        handlersRef.current.onOpen?.();
+        handlersRef.current.onOpen?.({ reconnected });
       };
       es.addEventListener('message.created', (e) => {
         try {

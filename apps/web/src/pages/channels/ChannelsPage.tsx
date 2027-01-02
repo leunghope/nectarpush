@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
@@ -6,6 +6,7 @@ import { errMessage } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
 import { useDocumentTitle } from '@/hooks/misc';
 import { toast } from '@/stores/ui';
+import { useConfirm } from '@/components/ui/Modal';
 import type { Channel, ChannelListData, ChannelTestResultData } from '@nectarpush/shared';
 import { PageHead, Alert, Empty, SkeletonRows } from '@/components/ui/Feedback';
 import { Switch, Segmented } from '@/components/ui/Field';
@@ -14,8 +15,14 @@ import { Icon } from '@/components/ui/Icon';
 type Filter = 'all' | 'enabled' | 'disabled';
 
 export function ChannelsPage() {
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   useDocumentTitle('通道');
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [filter, setFilter] = useState<Filter>('all');
   const [testingId, setTestingId] = useState<number | null>(null);
 
@@ -44,16 +51,24 @@ export function ChannelsPage() {
   async function test(c: Channel) {
     setTestingId(c.id);
     try {
+      const ok = await confirm({
+        title: '确认测试发送',
+        message: `将使用通道「${c.name}」已保存的配置进行测试，可能向外部接收目标真实发送消息。确认继续吗？`,
+        confirmText: '确认测试',
+        cancelText: '取消',
+      });
+      if (!ok || !mountedRef.current) return;
       const res = await call<ChannelTestResultData>(api.POST('/api/channels/{id}/test', {
         params: { path: { id: c.id } },
         body: {},
       }));
+      if (!mountedRef.current) return;
       if (res.success) toast.success(`「${c.name}」测试成功 · ${res.latency_ms ?? 0} ms`);
       else toast.error(`「${c.name}」测试失败：${res.message || '未知错误'}`);
     } catch (err) {
       toast.error(errMessage(err));
     } finally {
-      setTestingId(null);
+      if (mountedRef.current) setTestingId(null);
     }
   }
 
@@ -107,7 +122,7 @@ export function ChannelsPage() {
             <Empty icon="plug" title="没有符合条件的通道" description="试试切换筛选条件。" />
           ) : (
             <div className="table-scroll">
-              <table className="data-table channel-table">
+              <table className="data-table channel-table responsive-table">
                 <thead>
                   <tr>
                     <th>名称</th>
@@ -121,18 +136,18 @@ export function ChannelsPage() {
                 <tbody>
                   {visible.map((c) => (
                     <tr key={c.id}>
-                      <td>
+                      <td data-label="名称" className="record-title">
                         <strong className="channel-name">{c.name}</strong>
                       </td>
-                      <td>
+                      <td data-label="协议类型">
                         <span className="tag">{c.type}</span>
                       </td>
-                      <td className="channel-desc">
+                      <td data-label="说明" className="channel-desc">
                         <span className={c.description?.trim() ? undefined : 'muted'}>
                           {c.description?.trim() || '未填写说明'}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="状态" className="record-status">
                         <div className="row-gap">
                           <Switch
                             checked={c.enabled}
@@ -142,12 +157,12 @@ export function ChannelsPage() {
                           <span className="small muted">{c.enabled ? '已启用' : '已停用'}</span>
                         </div>
                       </td>
-                      <td>
+                      <td data-label="创建时间">
                         <span className="small muted" title={c.created_at}>
                           {formatDate(c.created_at)}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="操作" className="record-actions">
                         <div className="cell-action">
                           <Link className="table-link" to={`/channels/${c.id}/edit`}>
                             配置
@@ -156,7 +171,7 @@ export function ChannelsPage() {
                             type="button"
                             className="table-link table-link-muted"
                             onClick={() => test(c)}
-                            disabled={testingId === c.id}
+                            disabled={testingId !== null}
                           >
                             {testingId === c.id ? '测试中…' : '测试'}
                           </button>

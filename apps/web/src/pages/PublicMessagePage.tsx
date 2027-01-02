@@ -55,18 +55,18 @@ export function PublicMessagePage() {
 
   return (
     <PublicShell>
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4, flexWrap: 'wrap' }}>
         <span className="small muted">
           <span className="dot dot-success" /> {formatDate(msg.created_at)} · 公开快照
         </span>
-        <span className="mono xs muted">{msg.uuid}</span>
+        <span className="mono xs muted" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{msg.uuid}</span>
       </div>
       <p className="eyebrow public-kicker">Public message</p>
-      <h1 className="public-title">{msg.title || '（无标题）'}</h1>
+      <h1 className="public-title" style={{ overflowWrap: 'anywhere' }}>{msg.title || '（无标题）'}</h1>
       <p className="public-lede">由 NectarPush 发布的公开消息</p>
       <div className="divider" />
       {msg.content ? (
-        <div className="article" dangerouslySetInnerHTML={{ __html: renderContent(msg.content, msg.render_mode) }} />
+        <div className="article" style={{ overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: renderContent(msg.content, msg.render_mode) }} />
       ) : (
         <p className="muted-text">该消息没有正文内容。</p>
       )}

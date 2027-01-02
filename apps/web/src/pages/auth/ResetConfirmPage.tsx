@@ -53,6 +53,11 @@ export function ResetConfirmPage() {
     }
   }
 
+  const invalidEmail = error === '请填写邮箱与重置令牌' && !email;
+  const invalidToken = error === '请填写邮箱与重置令牌' && !token;
+  const invalidPassword = error === '新密码长度需为 8–20 位' && (newPassword.length < 8 || newPassword.length > 20);
+  const invalidConfirm = error === '两次输入的新密码不一致' && newPassword !== confirm;
+
   return (
     <AuthShell
       kicker="Auth / Reset"
@@ -73,20 +78,20 @@ export function ResetConfirmPage() {
         </>
       ) : (
         <form onSubmit={submit} noValidate>
-          {error && <Alert tone="error">{error}</Alert>}
+          {error && <div id="auth-form-error"><Alert tone="error">{error}</Alert></div>}
           <Field label="邮箱" htmlFor="email" required>
-            <input id="email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input id="email" aria-required="true" aria-invalid={invalidEmail || undefined} aria-describedby={invalidEmail ? 'auth-form-error' : undefined} type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
           <Field label="重置令牌" htmlFor="token" hint="来自邮件链接" required>
-            <input id="token" className="input" value={token} onChange={(e) => setToken(e.target.value)} />
+            <input id="token" aria-required="true" aria-invalid={invalidToken || undefined} aria-describedby={invalidToken ? 'auth-form-error' : undefined} className="input" value={token} onChange={(e) => setToken(e.target.value)} />
           </Field>
           <Field label="新密码" htmlFor="new-password" hint="8–20 位" required>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input
-                id="new-password"
+                id="new-password" aria-required="true" aria-invalid={invalidPassword || undefined} aria-describedby={invalidPassword ? 'auth-form-error' : undefined}
                 type={showPassword ? 'text' : 'password'}
                 className="input"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -103,7 +108,7 @@ export function ResetConfirmPage() {
           </Field>
           <Field label="确认新密码" htmlFor="confirm-password" required>
             <input
-              id="confirm-password"
+              id="confirm-password" aria-required="true" aria-invalid={invalidConfirm || undefined} aria-describedby={invalidConfirm ? 'auth-form-error' : undefined}
               type="password"
               className="input"
               autoComplete="new-password"

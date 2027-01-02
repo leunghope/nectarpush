@@ -1,0 +1,72 @@
+/* Quiet Precision · 已确认的消息页视觉规则向公共组件推广。 */
+:root {
+  --ink-3: #6c6a61;
+  --ink-4: #706e65;
+  --control-border: #8b897f;
+}
+html[data-theme="dark"] {
+  --ink-3: #aaa79d;
+  --ink-4: #aaa79d;
+  --control-border: #858177;
+}
+.page-head { align-items: center; }
+.page-head h1 { font-family: var(--font-serif); font-size: 32px; line-height: 1.3; letter-spacing: 0; }
+.page-head p { font-size: 13px; line-height: 1.7; }
+.page-actions { flex-wrap: wrap; }
+.btn, .btn-sm { min-height: 44px; }
+.btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost) { border-color: var(--control-border); }
+.input, .select { min-height: 44px; border-color: var(--control-border); }
+.textarea { border-color: var(--control-border); }
+.input::placeholder, .textarea::placeholder { color: var(--ink-3); opacity: 1; }
+.icon-btn, .copy-btn, .copy-btn-icon { min-width: 44px; min-height: 44px; height: auto; }
+.copy-btn-icon { width: 44px; }
+.field-label, .setting-label { font-size: 13px; }
+.field-label .hint { font-size: 11px; }
+.table-toolbar { gap: 12px; padding: 16px 20px; }
+.toolbar-search { height: 44px; border-color: var(--control-border); }
+.toolbar-search input, .table-toolbar .select { font-size: 13px; }
+.table-toolbar .select, .table-toolbar .btn { min-height: 44px; }
+.data-table { font-size: 13px; }
+.data-table th { font-family: var(--font-sans); font-size: 12px; letter-spacing: 0; color: var(--ink-2); }
+.data-table td { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.data-table .table-link { font-size: 13px; }
+.badge { min-height: 25px; font-family: var(--font-sans); font-size: 11px; }
+.table-foot { color: var(--ink-2); font-size: 12px; flex-wrap: wrap; }
+.pager { flex-wrap: wrap; }
+.pager button { min-width: 44px; min-height: 44px; font-size: 12px; }
+.pager button.active { border-color: var(--control-border); }
+.seg button { min-height: 44px; }
+.switch { width: 44px; height: 44px; background: transparent; }
+.switch::before { content: ''; position: absolute; top: 11px; left: 3px; width: 38px; height: 22px; border-radius: var(--radius-full); background: var(--line-strong); }
+.switch.on { background: transparent; }
+.switch.on::before { background: var(--ink); }
+.switch::after { top: 14px; left: 6px; }
+:is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+@media (max-width: 1024px) {
+  .page-head { align-items: flex-start; flex-wrap: wrap; }
+}
+@media (max-width: 767px) {
+  .page-head { display: block; }
+  .page-head h1 { font-size: 28px; }
+  .page-actions { margin: 18px 0 0; }
+  .page-actions > .btn { flex: 1 1 auto; }
+  .table-toolbar { padding: 14px 16px; }
+  .table-toolbar .select { flex: 1 1 130px; }
+  .responsive-table, .responsive-table tbody { display: block; width: 100%; min-width: 0; }
+  .responsive-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .responsive-table tbody tr:has(td[data-label]) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 18px 16px; border-bottom: 1px solid var(--line); }
+  .responsive-table tbody tr:has(td[data-label]) > td { display: block; min-width: 0; max-width: none !important; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; text-align: left !important; }
+  .responsive-table td[data-label]::before { content: attr(data-label); display: inline-block; margin-right: 8px; color: var(--ink-2); font-size: 12px; }
+  .responsive-table td.record-title { grid-column: 1 / -1; font-size: 15px; color: var(--ink); }
+  .responsive-table td.record-title::before { display: none; }
+  .responsive-table td.record-status { grid-column: 2; }
+  .responsive-table td.record-actions { grid-column: 1 / -1; }
+  .responsive-table td.record-actions::before { display: none; }
+  .responsive-table .row-gap { flex-wrap: wrap; justify-content: flex-start !important; }
+  .responsive-table .table-link { display: inline-flex; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+  .responsive-table .cell-action { flex-wrap: wrap; }
+  .responsive-table .mono-ellipsis { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+}

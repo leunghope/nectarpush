@@ -8,7 +8,7 @@
 # 用法：
 #   bash deploy/restore.sh -d /srv/nectarpush/data /var/backups/nectarpush/nectarpush-....tar.gz
 #   bash deploy/restore.sh -d /srv/nectarpush/data /var/backups/nectarpush -c nectarpush
-#   bash deploy/restore.sh -v nectarpush_restore_check /var/backups/nectarpush/latest.tar.gz --image ghcr.io/leunghope/nectarpush:0.4.0
+#   bash deploy/restore.sh -v nectarpush_restore_check /var/backups/nectarpush/latest.tar.gz --image ghcr.io/leunghope/nectarpush:0.5.0
 #   bash deploy/restore.sh --replace-existing -d /srv/nectarpush/data /var/backups/nectarpush/<archive>.tar.gz
 set -euo pipefail
 umask 077

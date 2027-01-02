@@ -5,6 +5,8 @@
 # The disposable container is removed on exit; no volumes, networks or host paths are created.
 # Usage: [EXPECTED_VERSION=...] [EXPECTED_COMMIT=...] bash deploy/test_go_entrypoint.sh <go-image>
 set -euo pipefail
+source "$(dirname "$0")/../scripts/lifecycle.sh"
+np_enter drill "$@"
 image="${1:?请指定候选 Go 镜像}"
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   echo "FAIL: 需要可用的 Docker 运行时执行默认入口 PID 1 检查（不会在无 Docker 的主机伪通过）" >&2
@@ -14,18 +16,14 @@ if [[ -z "${EXPECTED_VERSION:-}" ]]; then
   EXPECTED_VERSION=$(python3 -c 'import json, pathlib; print(json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"])')
 fi
 expected_commit="${EXPECTED_COMMIT:-}"
-name="np-entrypoint-$$-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
+name="np-$NP_RUN_ID-entrypoint"
+np_lifecycle docker-plan entrypoint
 SESSION_SECRET=$(openssl rand -hex 32)
 ENCRYPTION_KEY=$(openssl rand -hex 32)
 export SESSION_SECRET ENCRYPTION_KEY
 
-cleanup() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-
 # No --entrypoint override: this uses ENTRYPOINT ["/app/np"] from Dockerfile.go.
-docker run -d --name "$name" --network none --read-only \
+docker run -d --label "np.run=$NP_RUN_ID" --name "$name" --network none --read-only \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750 \
   --health-interval=2s --health-timeout=2s --health-retries=20 --health-start-period=1s \
@@ -35,7 +33,6 @@ tries=0
 until docker exec "$name" wget -q -O /dev/null http://127.0.0.1:3000/api/health >/dev/null 2>&1; do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != "true" ]]; then
     echo "默认入口容器提前退出: $(docker inspect -f '{{.State.Status}}/{{.State.ExitCode}}' "$name")" >&2
-    docker logs "$name" >&2 || true
     exit 1
   fi
   tries=$((tries + 1))
@@ -84,7 +81,7 @@ if [[ -n "$expected_commit" ]]; then
 fi
 docker exec "$name" wget -q -O /dev/null http://127.0.0.1:3000/
 
-docker stop -t 15 "$name" >/dev/null
+docker stop -t -1 "$name" >/dev/null
 [[ "$(docker inspect -f '{{.State.Status}}/{{.State.ExitCode}}' "$name")" == "exited/0" ]] || {
   echo "默认入口 PID 1 未在 SIGTERM 后以 0 退出" >&2
   exit 1
