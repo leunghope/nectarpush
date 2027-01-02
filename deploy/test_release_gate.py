@@ -73,6 +73,21 @@ class ReleaseGateTests(unittest.TestCase):
                          {"eligible": True, "reason": "eligible"})
         self.assertEqual(self.data, original)
 
+    def test_pre_tag_check_is_disjoint_from_publication(self):
+        self.assertEqual(release_gate.check_candidate(self.data),
+                         {"ready_for_tag": False, "reason": "version_conflict"})
+        self.data["tags"]["items"].pop()
+        self.data["tags"]["total_count"] -= 1
+        self.assertEqual(release_gate.check_candidate(self.data),
+                         {"ready_for_tag": True, "reason": "ready_for_tag"})
+        self.assert_rejected("invalid_target_tag")
+        for field, key, value in (("image", "version_tag_exists", True), ("image", "latest_version", "3.0.0"),
+                                  ("jobs", "complete", False), ("run", "conclusion", "cancelled"),
+                                  ("tags", "total_count", 3), ("releases", "complete", False)):
+            data = copy.deepcopy(self.data)
+            data[field][key] = value
+            self.assertFalse(release_gate.check_candidate(data)["ready_for_tag"])
+
     def test_invalid_versions(self):
         for tag in ("2.3.4", "v02.3.4", "v2.03.4", "v2.3.04",
                     "v2.3", "v2.3.4-rc.1", "v2.3.4+build",

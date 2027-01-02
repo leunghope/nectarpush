@@ -1,6 +1,7 @@
 name: Publish image
 
 # 标签推送只进行本地镜像验证，不写入镜像仓库。
+# 本仓库 main 手动验证时，另行核对打标签前的发行条件。
 # 只有手动选择 publish-image 才执行镜像推送；GitHub Release 另行授权。
 # 镜像地址：ghcr.io/<owner>/<repo>，同时提供 linux/amd64 与 linux/arm64。
 on:
@@ -32,6 +33,44 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  readiness:
+    name: Check main before tagging
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'validate' && github.ref == 'refs/heads/main' && github.repository == 'leunghope/nectarpush'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Register isolated run
+        run: python3 -B scripts/lifecycle.py ci-begin
+      - name: Verify main release readiness
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NP_BRANCH_PROTECTION_TOKEN: ${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}
+        run: python3 -B deploy/release_collect.py --check-main
+      - name: Confirm resource cleanup
+        if: always()
+        env:
+          NP_JOB_RESULT: ${{ job.status }}
+        run: |
+          if [ -n "${NP_RUN_ID:-}" ]; then
+            exec python3 -B scripts/lifecycle.py ci-finish
+          fi
+      - name: Upload resource record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resources-readiness
+          path: ${{ env.NP_RUN_RECORD }}
+          if-no-files-found: error
+          retention-days: 7
+
   preflight:
     name: Verify exact commit and release eligibility
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish-image'
@@ -39,6 +78,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
+      pull-requests: read
       packages: read
     steps:
       - uses: actions/checkout@v4
@@ -240,6 +281,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
+      pull-requests: read
       packages: write
     steps:
       - uses: actions/checkout@v4
