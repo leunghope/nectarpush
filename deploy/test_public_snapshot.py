@@ -72,7 +72,7 @@ done
 
 # Public checks executed inside the freshly extracted offline copy.  The
 # snapshot script itself is intentionally not in this list (avoid recursion);
-# it is exercised as its own workflow step by the evidence run and CI.
+# run this script directly to check the complete public projection.
 PUBLIC_CHECK_COMMANDS = (
     ("docs_gate", [sys.executable, "-B", "deploy/check_docs_gate.py"]),
     ("publish_workflow_contract", [sys.executable, "-B", "deploy/check_ci_public_contract.py"]),

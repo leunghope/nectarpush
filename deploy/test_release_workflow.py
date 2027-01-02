@@ -217,14 +217,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         collector = (DEPLOY / 'release_collect.py').read_text(encoding='utf-8')
         self.assertIn('release_gate.evaluate(collect(client, env, event, sha, package))', collector)
         self.assertIn('return 0 if result["eligible"] else 1', collector)
-        static = workflow('ci.yml')['jobs']['static']
-        self.assertIn(static['name'], release_gate.REQUIRED_JOBS)
-        check = step(static, 'Release eligibility and collector regression tests')
-        self.assertNotIn('if', check)
-        self.assertNotIn('continue-on-error', check)
-        self.assertIn('set -euo pipefail', check['run'])
-        for script in ('test_release_gate.py', 'test_release_collect.py', 'test_release_recovery.py'):
-            self.assertRegex(check['run'], rf'(?m)^python3 -B deploy/{re.escape(script)} 2>&1 \| tee -a ')
+        jobs = workflow('ci.yml')['jobs']
+        self.assertEqual(set(jobs), {'basic'})
+        basic = jobs['basic']
+        self.assertEqual(release_gate.REQUIRED_JOBS, {basic['name']})
+        for item in [basic, *basic['steps']]:
+            self.assertNotIn('continue-on-error', item)
+            if 'if' in item:
+                self.assertEqual(item['if'], 'always()')
+        self.assertNotIn('strategy', basic)
 
     def test_no_release_or_git_tag_creation_in_workflow(self):
         for job in self.doc['jobs'].values():

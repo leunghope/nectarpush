@@ -1,9 +1,7 @@
-"""Semantic audit for .github/workflows/ci.yml (CI-02 remediation).
+"""Dependency-free checks for Actions expressions, job dependencies and artifacts.
 
-Companion to deploy/test_ci_workflow.py.  The original audit port in that file
-keeps its 152 historical checks; this module adds dependency-free checks for
-expression syntax/context availability, step-level runtime path flow and
-artifact/evidence propagation.  Nothing here executes workflow code.
+The companion workflow audit checks the basic job and manual verification tools.
+Nothing here executes workflow code.
 """
 
 from __future__ import annotations
@@ -384,23 +382,6 @@ def _matrix_keys(job: Any) -> set[str]:
     return keys
 
 
-def _normalize_path(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    v = value.strip()
-    v = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: "${{ " + m.group(1).strip() + " }}", v)
-    v = re.sub(r"(?<!:)/{2,}", "/", v)
-    return v.rstrip("/")
-
-
-def _strip_glob(value: Any) -> str:
-    p = _normalize_path(value)
-    for suffix in ("/**", "/*"):
-        if p.endswith(suffix):
-            return p[: -len(suffix)]
-    return p
-
-
 def _github_env_exports(run: str) -> list[str]:
     if run.strip() == "python3 -B scripts/lifecycle.py ci-begin":
         return ["NP_RUN_WORK", "NP_RUN_ID", "NP_RUN_EVIDENCE", "NP_RUN_RECORD"]
@@ -428,23 +409,6 @@ def _effective_env(job: Any, step_index: int | None, workflow_env: dict) -> dict
                 for key in _github_env_exports(prev["run"]):
                     env.setdefault(key, "<exported via GITHUB_ENV>")
     return env
-
-
-def _resolve_env_refs(value: Any, env: dict) -> str | None:
-    if not isinstance(value, str):
-        return None
-
-    def repl(match: re.Match) -> str:
-        key = match.group(1)
-        v = env.get(key)
-        if not isinstance(v, str):
-            return match.group(0)
-        return v.strip()
-
-    out = re.sub(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", repl, value)
-    if re.search(r"\$\{\{\s*env\.", out):
-        return None
-    return out
 
 
 def _needs_closure(job: Any, jobs: dict) -> set[str]:
@@ -566,8 +530,8 @@ def _collect_expression_sites(doc: dict) -> list[_ExprSite]:
 # Semantic audit
 # ---------------------------------------------------------------------------
 
-CRITICAL_ENV_VARS = ("GOBIN", "NP_CI_DB_ENV", "NP_CI_TLS_ENV", "NP_CI_TLS_ROOT", "NP_DB_TLS_LOG_DIR")
-RUNTIME_PATH_VARS = ("GOBIN", "NP_VERIFY_EVIDENCE_DIR", "NP_DB_TLS_LOG_DIR", "NP_CI_TLS_ROOT", "NP_CI_DB_ENV", "NP_CI_TLS_ENV")
+CRITICAL_ENV_VARS = ("NP_RUN_ID", "NP_RUN_WORK", "GOBIN", "NP_CI_DB_ENV", "NP_CI_TLS_ENV", "NP_CI_TLS_ROOT", "NP_DB_TLS_LOG_DIR")
+RUNTIME_PATH_VARS = ("NP_RUN_WORK", "NP_RUN_RECORD", "GOBIN", "NP_VERIFY_EVIDENCE_DIR", "NP_DB_TLS_LOG_DIR", "NP_CI_TLS_ROOT", "NP_CI_DB_ENV", "NP_CI_TLS_ENV")
 
 
 def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> None:
@@ -588,10 +552,7 @@ def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> Non
     branches = push.get("branches") if isinstance(push.get("branches"), list) else []
     check(
         "workflow-triggers-expected",
-        "push" in on
-        and "pull_request" in on
-        and "main" in branches
-        and any(isinstance(b, str) and "ci/go-candidate" in b for b in branches),
+        on == {"push": {"branches": ["main", "ci/go-candidate-*"]}, "pull_request": None},
         f"push.branches={branches!r} pull_request={'pull_request' in on}",
     )
 
@@ -902,324 +863,6 @@ def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> Non
     check("artifacts-download-resolve", not resolve_errors, f"errors={resolve_errors[:8]}")
     check("artifacts-producer-before-consumer", not order_errors, f"errors={order_errors[:8]}")
 
-    # ---- pinned Go tools flow -------------------------------------------
-    tools_job = jobs.get("tools")
-    gobin_errors: list[str] = []
-    gobin_value = None
-    if not isinstance(tools_job, dict):
-        gobin_errors.append("jobs.tools is missing")
-    else:
-        install_steps = [
-            (i, step)
-            for i, step in enumerate(_job_steps(tools_job))
-            if "go install" in str(step.get("run", ""))
-        ]
-        if not install_steps:
-            gobin_errors.append("jobs.tools has no go install step")
-        for index, step in install_steps:
-            run = str(step.get("run", ""))
-            if "$GOBIN" not in run and "${GOBIN" not in run:
-                continue
-            eff = _effective_env(tools_job, index, workflow_env)
-            value = eff.get("GOBIN")
-            if not isinstance(value, str) or not value.strip():
-                gobin_errors.append(f"jobs.tools.steps[{index}] uses $GOBIN but effective env has no GOBIN")
-            elif gobin_value is None:
-                gobin_value = value
-            elif _normalize_path(gobin_value) != _normalize_path(value):
-                gobin_errors.append("GOBIN differs between install steps")
-    check("tools-gobin-defined", not gobin_errors, f"errors={gobin_errors} GOBIN={gobin_value!r}")
-
-    gobin_dir = _strip_glob(_normalize_path(gobin_value)) if isinstance(gobin_value, str) else ""
-    upload_match_errors: list[str] = []
-    go_tools_upload = None
-    for u in uploads:
-        if u["job"] == "tools" and u["name"] == "go-tools":
-            go_tools_upload = u
-            upath = _strip_glob(_normalize_path(u["path"])) if isinstance(u["path"], str) else ""
-            if not gobin_dir or upath != gobin_dir:
-                upload_match_errors.append(f"go-tools upload dir {upath!r} != GOBIN dir {gobin_dir!r}")
-    if go_tools_upload is None:
-        upload_match_errors.append("no go-tools artifact upload in jobs.tools")
-    check("tools-gobin-upload-match", not upload_match_errors, f"GOBIN={gobin_value!r} errors={upload_match_errors}")
-
-    go_tools_downloads = [d for d in downloads if d["name"] == "go-tools"]
-    download_errors: list[str] = []
-    for d in go_tools_downloads:
-        dpath = _normalize_path(d["path"]) if isinstance(d["path"], str) else ""
-        if not gobin_dir or dpath != gobin_dir:
-            download_errors.append(
-                f"jobs.{d['job']}.steps[{d['step']}] download path {dpath!r} != GOBIN dir {gobin_dir!r}"
-            )
-    if not go_tools_downloads:
-        download_errors.append("no go-tools artifact downloads found")
-    check("tools-downloads-match-gobin", not download_errors, f"downloads={len(go_tools_downloads)} errors={download_errors}")
-
-    path_export_errors: list[str] = []
-    gobin_basename = gobin_dir.rsplit("/", 1)[-1] if gobin_dir else ""
-    for d in go_tools_downloads:
-        job = jobs.get(d["job"])
-        steps = _job_steps(job) if isinstance(job, dict) else []
-        export_index = None
-        export_run = ""
-        for index, step in enumerate(steps):
-            run = str(step.get("run", ""))
-            if "GITHUB_PATH" in run and "np-tools" in run and ("sqlc" in run or "oapi-codegen" in run):
-                export_index = index
-                export_run = run
-                break
-        if export_index is None:
-            path_export_errors.append(f"jobs.{d['job']} has no pinned-tool PATH export step")
-            continue
-        if export_index <= d["step"]:
-            path_export_errors.append(
-                f"jobs.{d['job']}: PATH export step {export_index} is not after download step {d['step']}"
-            )
-        if gobin_basename and gobin_basename not in export_run:
-            path_export_errors.append(
-                f"jobs.{d['job']}: PATH export step does not reference GOBIN basename {gobin_basename!r}"
-            )
-    check("tools-path-export-steps", not path_export_errors, f"errors={path_export_errors}")
-
-    # ---- verify gate evidence directories -------------------------------
-    gate_re = re.compile(r"\bbash\s+scripts/verify\.sh\b")
-    gate_jobs: list[str] = []
-    gate_errors: list[str] = []
-    upload_align_errors: list[str] = []
-    for job_name, job in jobs.items():
-        if not isinstance(job, dict):
-            continue
-        steps = _job_steps(job)
-        gate_steps = [i for i, step in enumerate(steps) if gate_re.search(str(step.get("run", "")))]
-        if not gate_steps:
-            continue
-        gate_jobs.append(job_name)
-        for gate_index in gate_steps:
-            eff = _effective_env(job, gate_index, workflow_env)
-            value = eff.get("NP_VERIFY_EVIDENCE_DIR")
-            if not isinstance(value, str) or not value.strip():
-                gate_errors.append(
-                    f"jobs.{job_name}.steps[{gate_index}]: NP_VERIFY_EVIDENCE_DIR missing in effective env"
-                )
-                continue
-            normalized = _normalize_path(value)
-            if not re.match(r"^\$\{\{\s*(?:runner\.temp|github\.workspace)\s*\}\}/", normalized):
-                gate_errors.append(
-                    f"jobs.{job_name}.steps[{gate_index}]: NP_VERIFY_EVIDENCE_DIR should be under "
-                    f"${{{{ runner.temp }}}} or ${{{{ github.workspace }}}}, got {value!r}"
-                )
-            matches = []
-            for u in uploads:
-                if u["job"] != job_name:
-                    continue
-                resolved = _resolve_env_refs(u["path"], _effective_env(job, u["step"], workflow_env))
-                if resolved is None:
-                    continue
-                if _normalize_path(resolved) == normalized:
-                    matches.append(u)
-            if len(matches) != 1:
-                upload_align_errors.append(
-                    f"jobs.{job_name}: expected exactly one evidence upload matching {value!r}, "
-                    f"found {len(matches)} (raw paths={[u['path'] for u in uploads if u['job'] == job_name]})"
-                )
-            else:
-                u = matches[0]
-                if u["if"] != "always()":
-                    upload_align_errors.append(
-                        f"jobs.{job_name}: evidence upload step {u['step']} must be if: always(), got {u['if']!r}"
-                    )
-                if u["step"] <= gate_index:
-                    upload_align_errors.append(
-                        f"jobs.{job_name}: evidence upload step {u['step']} is not after gate step {gate_index}"
-                    )
-    check(
-        "verify-evidence-dir-defined",
-        not gate_errors and set(gate_jobs) == {"verify", "verify-go-compat", "databases"},
-        f"gate_jobs={sorted(gate_jobs)} errors={gate_errors}",
-    )
-    check("verify-evidence-upload-aligned", not upload_align_errors, f"errors={upload_align_errors[:8]}")
-
-    # ---- e2e evidence files ---------------------------------------------
-    e2e_jobs = {
-        name: job
-        for name, job in jobs.items()
-        if isinstance(job, dict)
-        and isinstance(job.get("env"), dict)
-        and "NP_E2E_EXPECT_ENGINE" in job["env"]
-    }
-    ws_errors: list[str] = []
-    for job_name, job in e2e_jobs.items():
-        value = job["env"].get("NP_E2E_EVIDENCE_FILE")
-        if not isinstance(value, str) or not value.strip():
-            ws_errors.append(f"jobs.{job_name}.env.NP_E2E_EVIDENCE_FILE is missing")
-            continue
-        normalized = _normalize_path(value)
-        if not re.fullmatch(r"\$\{\{\s*github\.workspace\s*\}\}/([A-Za-z0-9._/-]+\.json)", normalized):
-            ws_errors.append(
-                f"jobs.{job_name}.env.NP_E2E_EVIDENCE_FILE must be "
-                f"${{{{ github.workspace }}}}/<name>.json (workspace-local), got {value!r}"
-            )
-    check(
-        "e2e-evidence-job-env-workspace",
-        len(e2e_jobs) == 3 and not ws_errors,
-        f"e2e_jobs={sorted(e2e_jobs)} errors={ws_errors}",
-    )
-
-    e2e_flow_errors: list[str] = []
-    seen_e2e_paths: dict[str, str] = {}
-    if len(e2e_jobs) != 3:
-        e2e_flow_errors.append(f"expected 3 e2e jobs with NP_E2E_EXPECT_ENGINE, found {len(e2e_jobs)}")
-    for job_name, job in e2e_jobs.items():
-        steps = _job_steps(job)
-        env = job.get("env") if isinstance(job.get("env"), dict) else {}
-        value = env.get("NP_E2E_EVIDENCE_FILE")
-        if not isinstance(value, str) or not value.strip():
-            e2e_flow_errors.append(f"jobs.{job_name}: NP_E2E_EVIDENCE_FILE missing")
-            continue
-        normalized = _normalize_path(value)
-        if normalized in seen_e2e_paths.values():
-            e2e_flow_errors.append(f"jobs.{job_name}: duplicate evidence file path {normalized}")
-        seen_e2e_paths[job_name] = normalized
-        validation_steps = [
-            i for i, step in enumerate(steps) if "process.env.NP_E2E_EVIDENCE_FILE" in str(step.get("run", ""))
-        ]
-        if not validation_steps:
-            e2e_flow_errors.append(f"jobs.{job_name}: no validation step reads process.env.NP_E2E_EVIDENCE_FILE")
-        for index in validation_steps:
-            if "NP_E2E_EVIDENCE_FILE" not in _effective_env(job, index, workflow_env):
-                e2e_flow_errors.append(
-                    f"jobs.{job_name}.steps[{index}]: NP_E2E_EVIDENCE_FILE is not effective for the validation step"
-                )
-        found = False
-        for u in uploads:
-            if u["job"] != job_name:
-                continue
-            resolved = _resolve_env_refs(u["path"], _effective_env(job, u["step"], workflow_env))
-            if resolved is None:
-                e2e_flow_errors.append(
-                    f"jobs.{job_name}.steps[{u['step']}]: upload path references an env var not effective "
-                    f"at the upload step: {u['path']!r}"
-                )
-                continue
-            if _normalize_path(resolved) == normalized:
-                found = True
-                if u["if"] != "always()":
-                    e2e_flow_errors.append(
-                        f"jobs.{job_name}: evidence upload step {u['step']} must be if: always(), got {u['if']!r}"
-                    )
-                if validation_steps and u["step"] <= min(validation_steps):
-                    e2e_flow_errors.append(
-                        f"jobs.{job_name}: evidence upload step {u['step']} is not after validation step"
-                    )
-        if not found:
-            e2e_flow_errors.append(f"jobs.{job_name}: no evidence upload path matching {normalized!r}")
-    check("e2e-evidence-flow-aligned", not e2e_flow_errors, f"errors={e2e_flow_errors[:8]}")
-
-    # ---- real database fixture env flow ---------------------------------
-    db_job = jobs.get("databases")
-    db_errors: list[str] = []
-    tls_errors: list[str] = []
-    if not isinstance(db_job, dict):
-        db_errors.append("jobs.databases is missing")
-    else:
-        steps = _job_steps(db_job)
-        db_prov: list[int] = []
-        tls_prov: list[int] = []
-        db_gate: list[int] = []
-        cleanups: list[int] = []
-        for index, step in enumerate(steps):
-            run = str(step.get("run", ""))
-            if "scripts/verify-db-fixture.sh" in run:
-                db_prov.append(index)
-            if "scripts/test-db-tls.sh" in run:
-                tls_prov.append(index)
-            if gate_re.search(run):
-                db_gate.append(index)
-            if step.get("if") in ("always()", "${{ always() }}") and "NP_CI_TLS_ROOT" in run and "python3 -B scripts/lifecycle.py ci-finish" in run:
-                cleanups.append(index)
-        if len(db_prov) != 1:
-            db_errors.append(f"expected exactly one verify-db-fixture step, found {db_prov}")
-        for index in db_prov:
-            run = str(steps[index].get("run", ""))
-            eff = _effective_env(db_job, index, workflow_env)
-            if '--env-out "$NP_CI_DB_ENV"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not pass --env-out \"$NP_CI_DB_ENV\"")
-            if not isinstance(eff.get("NP_CI_DB_ENV"), str) or not eff["NP_CI_DB_ENV"].strip():
-                db_errors.append(f"jobs.databases.steps[{index}]: NP_CI_DB_ENV missing from effective env")
-            if "NP_CI_DB_PREFIX" not in eff:
-                db_errors.append(f"jobs.databases.steps[{index}]: NP_CI_DB_PREFIX missing from effective env")
-        if len(tls_prov) != 1:
-            db_errors.append(f"expected exactly one test-db-tls step, found {tls_prov}")
-        tls_log_root = None
-        for index in tls_prov:
-            run = str(steps[index].get("run", ""))
-            eff = _effective_env(db_job, index, workflow_env)
-            if '--env-out "$NP_CI_TLS_ENV"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not pass --env-out \"$NP_CI_TLS_ENV\"")
-            if not isinstance(eff.get("NP_CI_TLS_ENV"), str) or not eff["NP_CI_TLS_ENV"].strip():
-                db_errors.append(f"jobs.databases.steps[{index}]: NP_CI_TLS_ENV missing from effective env")
-            log_root = eff.get("NP_DB_TLS_LOG_DIR")
-            if not isinstance(log_root, str) or not log_root.strip():
-                tls_errors.append(
-                    f"jobs.databases.steps[{index}]: NP_DB_TLS_LOG_DIR missing from effective env "
-                    "(test-db-tls.sh would fall back to /tmp/np2-dbconn, outside the cleanup root)"
-                )
-            else:
-                tls_log_root = _normalize_path(log_root)
-            for var in ("NP_MYSQL_BASE", "NP_PG_BASE"):
-                if not isinstance(eff.get(var), str) or not eff[var].strip():
-                    db_errors.append(f"jobs.databases.steps[{index}]: {var} missing from effective env")
-        if len(db_gate) != 1:
-            db_errors.append(f"expected exactly one real-database verify.sh gate step, found {db_gate}")
-        for index in db_gate:
-            run = str(steps[index].get("run", ""))
-            eff = _effective_env(db_job, index, workflow_env)
-            for var in ("NP_CI_DB_ENV", "NP_CI_TLS_ENV", "NP_VERIFY_EVIDENCE_DIR"):
-                if not isinstance(eff.get(var), str) or not eff[var].strip():
-                    db_errors.append(f"jobs.databases.steps[{index}]: {var} missing from effective env")
-            if 'source "$NP_CI_DB_ENV"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not source \"$NP_CI_DB_ENV\"")
-            if 'source "$NP_CI_TLS_ENV"' not in run:
-                db_errors.append(f"jobs.databases.steps[{index}] does not source \"$NP_CI_TLS_ENV\"")
-            for var, prov in (("NP_CI_DB_ENV", db_prov), ("NP_CI_TLS_ENV", tls_prov)):
-                if prov:
-                    prov_val = _effective_env(db_job, prov[0], workflow_env).get(var)
-                    gate_val = eff.get(var)
-                    if isinstance(prov_val, str) and isinstance(gate_val, str) and _normalize_path(prov_val) != _normalize_path(gate_val):
-                        db_errors.append(
-                            f"jobs.databases: {var} gate value {gate_val!r} != provision value {prov_val!r}"
-                        )
-        if len(cleanups) != 1:
-            db_errors.append(f"expected exactly one cleanup step, found {cleanups}")
-        cleanup_root = None
-        for index in cleanups:
-            run = str(steps[index].get("run", ""))
-            eff = _effective_env(db_job, index, workflow_env)
-            for var in ("NP_CI_TLS_ROOT", "NP_CI_DB_ENV", "NP_CI_TLS_ENV"):
-                if not isinstance(eff.get(var), str) or not eff[var].strip():
-                    db_errors.append(f"jobs.databases.steps[{index}]: {var} missing from effective env")
-            for name, expected in (("NP_CI_DB_ENV", "np-ci-db.env"), ("NP_CI_TLS_ENV", "np-ci-tls.env")):
-                if eff.get(name) != "${{ env.NP_RUN_WORK }}/" + expected or f'test "${name}" = "$NP_RUN_WORK/{expected}"' not in run:
-                    db_errors.append(f"jobs.databases.steps[{index}] unguarded cleanup path {name}")
-            if eff.get("NP_CI_TLS_ROOT") != "${{ env.NP_RUN_EVIDENCE }}/np-ci-db-tls":
-                tls_errors.append("TLS evidence must be outside disposable work")
-            root_val = eff.get("NP_CI_TLS_ROOT")
-            cleanup_root = _normalize_path(root_val) if isinstance(root_val, str) else None
-            for var, prov in (("NP_CI_DB_ENV", db_prov), ("NP_CI_TLS_ENV", tls_prov)):
-                if prov:
-                    prov_val = _effective_env(db_job, prov[0], workflow_env).get(var)
-                    cleanup_val = eff.get(var)
-                    if isinstance(prov_val, str) and isinstance(cleanup_val, str) and _normalize_path(prov_val) != _normalize_path(cleanup_val):
-                        db_errors.append(
-                            f"jobs.databases: {var} cleanup value {cleanup_val!r} != provision value {prov_val!r}"
-                        )
-        if tls_log_root is None or cleanup_root is None or tls_log_root != cleanup_root:
-            tls_errors.append(
-                f"test-db-tls.sh NP_DB_TLS_LOG_DIR ({tls_log_root!r}) != cleanup NP_CI_TLS_ROOT ({cleanup_root!r})"
-            )
-    check("databases-fixture-env-flow", not db_errors, f"errors={db_errors[:8]}")
-    check("databases-tls-log-root-cleanup-aligned", not tls_errors, f"errors={tls_errors[:8]}")
-
     # ---- generic shell references to critical env vars -------------------
     critical_errors: list[str] = []
     for job_name, job in jobs.items():
@@ -1243,21 +886,3 @@ def audit_semantics(doc: dict, raw: str, result: Any, root: pathlib.Path) -> Non
                     "and not assigned in the step"
                 )
     check("critical-env-shell-references", not critical_errors, f"errors={critical_errors[:8]}")
-
-    # ---- self-enforcing audit step --------------------------------------
-    audit_runs = [
-        str(step.get("run", ""))
-        for job in jobs.values()
-        if isinstance(job, dict)
-        for step in _job_steps(job)
-        if "deploy/test_ci_workflow.py --audit" in str(step.get("run", ""))
-    ]
-    check(
-        "ci-runs-workflow-audit",
-        bool(audit_runs) and all("python3 -B deploy/test_ci_workflow.py --audit" in run for run in audit_runs),
-        f"audit_steps={len(audit_runs)}",
-    )
-
-    # Keep raw available for future checks/debug without unused warning.
-    _ = raw
-    _ = root

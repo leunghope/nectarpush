@@ -28,7 +28,7 @@ DOCKERIGNORE = DEPLOY / "Dockerfile.go.dockerignore"
 VOLUME_SCRIPT = DEPLOY / "test_go_volume.sh"
 IMAGE_SCRIPT = DEPLOY / "test_go_image.sh"
 ENTRYPOINT_SCRIPT = DEPLOY / "test_go_entrypoint.sh"
-CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
+PUBLISH_WORKFLOW = REPO / ".github" / "workflows" / "docker-publish.yml"
 
 
 def _docker_compose_available() -> bool:
@@ -57,7 +57,7 @@ def _strip_hash_comments(text: str) -> str:
 def _load_go_message_tests() -> None:
     """Register test_go_messages.py test cases in this module too.
 
-    CI and the acceptance command execute ``deploy/test_compose.py`` directly; loading the phase
+    The manual audit and the acceptance command execute ``deploy/test_compose.py`` directly; loading the phase
     tests here means the single command covers ENV-02 phase parsing/read-only restart behavior.
     """
     if str(DEPLOY) not in sys.path:
@@ -248,23 +248,33 @@ class StaticContractTest(unittest.TestCase):
         self.assertNotIn("chmod -R", text)
         self.assertNotIn("docker volume", text)
 
-    def test_ci_go_image_job_matches_container_contract(self) -> None:
-        text = CI_WORKFLOW.read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^  go-image:\n.*\Z", text)
-        self.assertIsNotNone(match, "CI 缺少 go-image job")
-        section = match.group(0)
-        self.assertIn("--read-only", section)
-        self.assertIn("--tmpfs /tmp:rw,noexec,nosuid,size=64m", section)
-        self.assertIn(
-            "--tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750", section
-        )
-        self.assertNotRegex(section, r"--tmpfs /data(?:\s|\\|$)")
-        self.assertIn("EXPECT_READONLY_ROOT=1", section)
-        self.assertIn("EXPECTED_VERSION", section)
-        self.assertIn("EXPECTED_COMMIT", section)
-        self.assertIn("test_go_entrypoint.sh", section)
-        self.assertIn("docker image inspect -f '{{.Os}}/{{.Architecture}}'", section)
-        self.assertIn("matrix.arch", section)
+    def test_publish_image_smoke_tests_match_container_contract(self) -> None:
+        if __package__:
+            from .test_ci_workflow import load_workflow
+        else:
+            from test_ci_workflow import load_workflow
+
+        workflow, _ = load_workflow(PUBLISH_WORKFLOW)
+        for job in ("validate", "build"):
+            with self.subTest(job=job):
+                steps = workflow["jobs"][job]["steps"]
+                smoke = [s for s in steps if "deploy/test_go_image.sh" in s.get("run", "")]
+                self.assertEqual(len(smoke), 1)
+                self.assertNotIn("if", smoke[0])
+                self.assertNotIn("continue-on-error", smoke[0])
+                self.assertEqual(smoke[0]["env"]["ARCH"], "${{ matrix.arch }}")
+                section = smoke[0]["run"]
+                self.assertIn("--network none --read-only", section)
+                self.assertIn("--tmpfs /tmp:rw,noexec,nosuid,size=64m", section)
+                self.assertIn("--tmpfs /data:rw,size=64m,uid=10001,gid=10001,mode=0750", section)
+                self.assertNotRegex(section, r"--tmpfs /data(?:\s|\\|$)")
+                self.assertIn("--entrypoint /bin/sh", section)
+                self.assertIn("EXPECT_READONLY_ROOT=1", section)
+                self.assertIn('EXPECTED_VERSION="$version"', section)
+                self.assertIn('EXPECTED_COMMIT="$GITHUB_SHA"', section)
+                if job == "build":
+                    self.assertIn("docker image inspect -f '{{.Os}}/{{.Architecture}}'", section)
+                    self.assertIn('"linux/$ARCH"', section)
 
     @unittest.skipIf(Path("/app/np").exists(), "已在候选镜像容器内，不运行宿主机静态模式测试")
     def test_go_image_host_mode_is_explicit_static_only(self) -> None:

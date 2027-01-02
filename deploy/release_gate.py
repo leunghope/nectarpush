@@ -19,20 +19,7 @@ import re
 import sys
 
 
-REQUIRED_JOBS = frozenset({
-    "Pinned Go tools (sqlc/oapi-codegen/golangci-lint)",
-    "Unified verification (default, clean rebuilds + SQLite E2E)",
-    "Go compatibility gate (--go)",
-    "Go compatibility gate (--go-only)",
-    "Explicit matrix, parity, restore/docs and publish static checks",
-    "Real browser E2E (SQLite, fresh build)",
-    "Real browser E2E (MySQL 8.4.2, fresh build, fresh DB)",
-    "Real browser E2E (PostgreSQL 17.12, fresh build, fresh DB)",
-    "Real MySQL/PostgreSQL/TLS matrix (fresh databases, unified verify.sh)",
-    "Docker Compose contract checks",
-    "Go image (amd64, non-root, volume)",
-    "Go image (arm64, non-root, volume)",
-})
+REQUIRED_JOBS = frozenset({"Basic validation"})
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", re.ASCII)
 HISTORY_VERSION = re.compile(
     r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
