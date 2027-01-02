@@ -679,6 +679,19 @@ class SoloReleaseTests(unittest.TestCase):
     def snapshot(self, before_tag=False):
         return collector.collect(self.client, self.env, self.event, SHA, {"version": "1.2.3"}, before_tag=before_tag)
 
+    def test_contents_probe_checks_the_actual_tree_even_when_pull_is_true(self):
+        self.client.repository['private'] = False
+        with mock.patch.object(collector.subprocess, 'run') as git:
+            git.return_value.stdout = TREE
+            collector.check_contents(self.client, self.env, SHA)
+            self.assertEqual(self.client.calls, [(REPO, None), (REPO + '/git/commits/' + SHA, None)])
+            git.return_value.stdout = TAG_SHA
+            with self.assertRaisesRegex(collector.CollectionError, 'invalid_commit_tree'):
+                collector.check_contents(self.client, self.env, SHA)
+            for fields in ({'GITHUB_REPOSITORY': 'other/project'}, {'GITHUB_SHA': TAG_SHA}):
+                with mock.patch.dict(self.env, fields), self.assertRaises(collector.CollectionError):
+                    collector.check_contents(self.client, self.env, SHA)
+
     def test_omitted_permissions_require_reading_the_checked_out_commit_twice(self):
         del self.client.repository["permissions"]
         self.client.repository["private"] = False

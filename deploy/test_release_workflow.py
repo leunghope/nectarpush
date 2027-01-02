@@ -95,6 +95,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(jobs['merge'].get('needs'), ['build'])
         self.assertNotIn('if', jobs['merge'])
         self.assertEqual(jobs['validate']['permissions'], {'contents': 'read'})
+        probe = step(jobs['validate'], 'Verify checkout with the Actions token')
+        self.assertEqual(probe, {
+            'name': 'Verify checkout with the Actions token',
+            'if': "github.repository == 'leunghope/nectarpush'",
+            'env': {'GITHUB_TOKEN': '${{ github.token }}'},
+            'run': 'python3 -B deploy/release_collect.py --check-contents',
+        })
         self.assertEqual(jobs['build']['permissions'], {'contents': 'read', 'packages': 'write'})
         read_permissions = {'contents': 'read', 'actions': 'read', 'checks': 'read',
                             'pull-requests': 'read', 'packages': 'read'}

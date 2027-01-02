@@ -276,9 +276,12 @@ def verify_repository_read(client, repo_path, repository, sha):
         if not isinstance(permissions, dict) or permissions.get("pull") is not True:
             raise CollectionError("invalid_read_permission")
         return
-    # App responses can omit user permissions. Prove Contents access with the
-    # workflow token and compare the exact commit's tree to the checkout.
-    if (repo_path != "/repos/" + SOLO_REPOSITORY or repository.get("id") != SOLO_REPOSITORY_ID
+    verify_public_commit(client, repo_path, repository, sha)
+
+
+def verify_public_commit(client, repo_path, repository, sha):
+    if (repo_path != "/repos/" + SOLO_REPOSITORY or not isinstance(repository, dict)
+            or repository.get("full_name") != SOLO_REPOSITORY or repository.get("id") != SOLO_REPOSITORY_ID
             or repository.get("private") is not False or repository.get("fork") is not False):
         raise CollectionError("missing_read_permission")
     commit, _ = client.get(repo_path + "/git/commits/" + sha)
@@ -287,7 +290,20 @@ def verify_repository_read(client, repo_path, repository, sha):
     if (not release_gate.SHA.fullmatch(tree) or not isinstance(commit, dict) or commit.get("sha") != sha
             or not isinstance(commit.get("tree"), dict) or commit["tree"].get("sha") != tree):
         raise CollectionError("invalid_commit_tree")
-    print("Repository permissions omitted, verified commit and tree", file=sys.stderr)
+
+
+def check_contents(client, environment, sha):
+    """Exercise the actual checkout read without collecting release credentials or eligibility."""
+    if (environment.get("GITHUB_REPOSITORY") != SOLO_REPOSITORY or environment.get("GITHUB_SHA") != sha
+            or not release_gate.SHA.fullmatch(sha)):
+        raise CollectionError("invalid_context")
+    path = "/repos/" + SOLO_REPOSITORY
+    repository, _ = client.get(path)
+    verify_public_commit(client, path, repository, sha)
+    roles = repository.get("permissions")
+    pull = roles.get("pull") if isinstance(roles, dict) else None
+    print(json.dumps({"verified_tree": True, "role_fields": isinstance(roles, dict),
+                      "pull": pull if type(pull) is bool else None}, separators=(",", ":")))
 
 
 def protected_default_branch(client, repo_path, repo, sha, expected_branch=None):
@@ -485,17 +501,21 @@ def collect(client, environment, event, checkout_sha, package, *, before_tag=Fal
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--check-main"]):
+    if sys.argv[1:] not in ([], ["--check-main"], ["--check-contents"]):
         return 1
-    before_tag = bool(sys.argv[1:])
+    before_tag = sys.argv[1:] == ["--check-main"]
     try:
         env = os.environ
-        client = GitHub(env.get("GITHUB_TOKEN"), protection_token=env.pop("NP_BRANCH_PROTECTION_TOKEN", None))
+        protection_token = env.pop("NP_BRANCH_PROTECTION_TOKEN", None)
+        sha = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        if sys.argv[1:] == ["--check-contents"]:
+            check_contents(GitHub(env.get("GITHUB_TOKEN")), env, sha)
+            return 0
+        client = GitHub(env.get("GITHUB_TOKEN"), protection_token=protection_token)
         with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as source:
             event = json.load(source, object_pairs_hook=release_gate._unique_object,
                               parse_constant=release_gate._reject_constant)
-        sha = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
-                             check=True, capture_output=True, text=True).stdout.strip()
         package_text = subprocess.run(["git", "show", sha + ":package.json"],
                                       check=True, capture_output=True, text=True).stdout
         package = json.loads(package_text, object_pairs_hook=release_gate._unique_object,
