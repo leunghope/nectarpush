@@ -196,8 +196,8 @@ class PublicContractFixtureTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", text)
         ci_path.write_text(
             text.replace(
-                "      - name: Publish and workflow static contract checks\n",
-                "      - name: Publish and workflow static contract checks\n        continue-on-error: true\n",
+                "      - name: Test Web\n",
+                "      - name: Test Web\n        continue-on-error: true\n",
                 1,
             ),
             encoding="utf-8",
@@ -292,14 +292,14 @@ class PublicContractFixtureTests(unittest.TestCase):
         text = ci_path.read_text(encoding="utf-8")
         ci_path.write_text(
             text.replace(
-                "        run: python3 -B deploy/test_ci_workflow.py --audit\n",
-                "        run: python3 -B deploy/test_ci_workflow.py\n",
+                "        run: pnpm install --frozen-lockfile\n",
+                "        run: pnpm install # pnpm install --frozen-lockfile\n",
             ),
             encoding="utf-8",
         )
         errors, _ = run_checks(root, self.basis, "public")
         self.assertTrue(
-            any("ci.yml missing required public command: python3 -B deploy/test_ci_workflow.py --audit" in e for e in errors),
+            any("ci.yml failed basic-commands-once-in-order" in e for e in errors),
             errors,
         )
 

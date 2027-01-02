@@ -10,8 +10,8 @@ Two layers:
 * Common public contract (always executed): package version, docker-publish
   workflow invariants, Dockerfile runtime identity, no ``continue-on-error`` in
   any workflow, CI never publishes/pushes, retired Node backend paths absent,
-  toolchain pins in ``.github/workflows/ci.yml`` match the authoritative public
-  basis, workflow commands only reference files present in the public
+  the single basic job runs its required commands once in order,
+  workflow commands only reference files present in the public
   projection, and the public contract helpers are present in that projection.
 
 * Internal scope only: static inspection of ``scripts/publish-github.sh``
@@ -34,11 +34,11 @@ import sys
 from pathlib import Path
 
 from check_public_docs import (
-    REQUIRED_PINS,
     inventory_files,
     project_public_files,
     validate_basis_shape,
 )
+from test_ci_workflow import WorkflowParseError, audit_basic, parse_workflow_text
 from ci_scope import (
     BasisError,
     ScopeError,
@@ -56,9 +56,6 @@ REMOVED_NODE_PATHS = ("apps/api/src", "deploy/docker-compose.node.yml", "deploy/
 WORKFLOW_PATH_TOKEN = re.compile(
     r"(?<![\w/.-])((?:docs|apps|scripts|deploy|packages|\.github)/[A-Za-z0-9_./-]+)"
 )
-PIN_ASSIGNMENT = re.compile(
-    r"""(?m)^\s*(SQLC_VERSION|OAPI_CODEGEN_VERSION|GOLANGCI_LINT_VERSION):\s*['"]?(v[^'"\s#]+)['"]?\s*(?:#.*)?$"""
-)
 REQUIRED_PUBLIC_FILES_KEYS = (
     "docs_contract_checker",
     "docs_gate",
@@ -71,13 +68,6 @@ REQUIRED_PUBLIC_FILES_KEYS = (
     "public_docs_scan_entry",
     "public_docs_scanner",
     "public_docs_tests",
-)
-REQUIRED_CI_COMMANDS = (
-    "python3 -B deploy/check_docs_gate.py",
-    "python3 -B deploy/check_ci_public_contract.py",
-    "python3 -B deploy/test_ci_public_contract.py",
-    "python3 -B deploy/test_public_snapshot.py",
-    "python3 -B deploy/test_ci_workflow.py --audit",
 )
 
 
@@ -254,19 +244,15 @@ def _workflow_checks(root: Path, basis: dict, scope: str, report: Report) -> str
             f"removed Node backend path unexpectedly present: {path}",
         )
 
-    pins_in_ci: dict[str, str] = {}
-    for match in PIN_ASSIGNMENT.finditer(ci):
-        pins_in_ci[match.group(1)] = match.group(2)
-    for key in REQUIRED_PINS:
-        expected = basis["toolchain_pins"].get(key)
-        actual = pins_in_ci.get(key)
-        report.require(
-            actual is not None and actual == expected,
-            f"ci.yml pin {key}={actual!r} does not match public basis {expected!r}",
-        )
+    def require_basic(name, ok, detail=""):
+        report.require(ok, f"ci.yml failed {name}: {detail}".rstrip(": "))
 
-    for command in REQUIRED_CI_COMMANDS:
-        report.require(command in ci, f"ci.yml missing required public command: {command}")
+    try:
+        workflow = parse_workflow_text(ci)
+    except WorkflowParseError as exc:
+        report.require(False, f"ci.yml parse error: {exc}")
+    else:
+        audit_basic(workflow if isinstance(workflow, dict) else {}, require_basic)
 
     # Every repo path referenced by CI must exist in the public projection.
     files = set(inventory_files(root))
@@ -437,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             "  internal-only checks: publish helper whitelist/dry-run/strip/leak-gate/public-scan rules + "
-            "SUMMARY pin parity; public equivalents: static workflow/Dockerfile/pin/path/projection checks"
+            "SUMMARY pin parity; public equivalents: basic workflow/Dockerfile/path/projection checks"
         )
     else:
         print(
@@ -448,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             "  public equivalent checks executed: public docs/root docs set+presence, stripped private files absent, "
-            "static workflow/Dockerfile/pin checks, ci.yml public-only path references, helper presence"
+            "basic workflow/Dockerfile checks, ci.yml public-only path references, helper presence"
         )
     return 0
 
