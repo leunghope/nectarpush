@@ -270,12 +270,31 @@ def verify_required_checks(checks):
         raise CollectionError("invalid_check_source")
 
 
+def verify_repository_read(client, repo_path, repository, sha):
+    if "permissions" in repository:
+        permissions = repository["permissions"]
+        if not isinstance(permissions, dict) or permissions.get("pull") is not True:
+            raise CollectionError("invalid_read_permission")
+        return
+    # App responses can omit user permissions. Prove Contents access with the
+    # workflow token and compare the exact commit's tree to the checkout.
+    if (repo_path != "/repos/" + SOLO_REPOSITORY or repository.get("id") != SOLO_REPOSITORY_ID
+            or repository.get("private") is not False or repository.get("fork") is not False):
+        raise CollectionError("missing_read_permission")
+    commit, _ = client.get(repo_path + "/git/commits/" + sha)
+    tree = subprocess.run(["git", "rev-parse", "--verify", sha + "^{tree}"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    if (not release_gate.SHA.fullmatch(tree) or not isinstance(commit, dict) or commit.get("sha") != sha
+            or not isinstance(commit.get("tree"), dict) or commit["tree"].get("sha") != tree):
+        raise CollectionError("invalid_commit_tree")
+    print("Repository permissions omitted, verified commit and tree", file=sys.stderr)
+
+
 def protected_default_branch(client, repo_path, repo, sha, expected_branch=None):
     repository, _ = client.get(repo_path)
-    if (not isinstance(repository, dict) or repository.get("full_name") != repo
-            or not isinstance(repository.get("permissions"), dict)
-            or repository["permissions"].get("pull") is not True):
-        raise CollectionError("invalid_inventory")
+    if not isinstance(repository, dict) or repository.get("full_name") != repo:
+        raise CollectionError("invalid_repository")
+    verify_repository_read(client, repo_path, repository, sha)
     branch_name = repository.get("default_branch")
     if (not isinstance(branch_name, str) or not branch_name
             or (expected_branch is not None and branch_name != expected_branch)):
