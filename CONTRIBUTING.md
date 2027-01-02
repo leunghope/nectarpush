@@ -69,7 +69,7 @@ Release 文案可通过 `python3 -B scripts/release_notes.py 0.5.0` 预览。正
 
 发行预检目前采用至少一次 PR 审批、新提交使旧审批失效、全部必需检查、管理员受保护规则约束、禁止强推与删除、无 PR 审查绕过主体的基线。该基线可能需要额外维护者参与，实际分支规则及令牌可读权限需要在远端另行核实。当前规则不能证明目标提交合入时的实际审批或当时的保护设置，规则集、检查发布方身份、历史标签上的旧工作流、包的其他写入者与外部操作仍需单独核查。
 
-GitHub 的[分支保护详情接口](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection)要求 `Administration: read`。默认 `GITHUB_TOKEN` 无法授予此权限时，由仓库管理员将仅限本仓库、具有该只读权限的短期细粒度令牌配置为 Actions 密钥 `NP_BRANCH_PROTECTION_TOKEN`。仅手动发布的预检和清单发布前复核步骤使用它查询保护详情。其他接口仍使用工作流令牌。保护详情不可读或字段不完整时拒绝发布。
+GitHub 的[分支保护详情接口](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection)要求 `Administration: read`。默认 `GITHUB_TOKEN` 无法授予此权限时，由仓库管理员将仅限本仓库、具有该只读权限的短期细粒度令牌配置为 Actions 密钥 `NP_BRANCH_PROTECTION_TOKEN`。仅手动发布的预检和清单发布前复核步骤使用它查询保护详情。个人仓库的 REST 响应可能省略整个审批绕过名单，此时用同一只读凭据通过 GraphQL 复核仓库、默认分支、提交和保护规则，要求绕过人数为零、记录为空且无下一页。其余请求仍使用工作流令牌。任一检查缺少证据、查询失败或出现绕过主体均拒绝发布。
 
 发行部分成功时，先停止所有写入并保留原始运行记录，确认独占写入协调持续有效。逐项核对目标 Git 标签解引用后的提交、固定版本及次版本镜像标签、可选 latest、多架构清单及各架构 digest、Release 是否存在和内容摘要。只有已存在内容与事先审核的目标完全一致，且快照完整时才可商议继续缺失步骤。冲突、缺项或权限不明时停止，禁止移动或删除已有标签、覆盖固定版本镜像及盲目重试。跨系统写入并非原子操作，恢复步骤和剩余外部竞争须分别评估及授权。
 

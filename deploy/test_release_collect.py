@@ -120,6 +120,17 @@ def context():
     return env, event
 
 
+def personal_rules():
+    return {"data": {"repository": {
+        "nameWithOwner": "example/project", "isInOrganization": False, "owner": {"__typename": "User"},
+        "defaultBranchRef": {"name": "main", "target": {"oid": SHA}, "branchProtectionRule": {
+            "pattern": "main", "bypassPullRequestAllowances": {
+                "totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False},
+            },
+        }},
+    }}}
+
+
 class PaginationTests(unittest.TestCase):
     def test_full_last_page_without_next_is_checked(self):
         path = "/repos/example/project/tags"
@@ -359,6 +370,73 @@ class CollectionTests(unittest.TestCase):
         self.snapshot()
         del self.client.repository["permissions"]["push"]
         self.snapshot()
+
+    def personal_client(self, *responses):
+        self.client.repository["owner"] = {"type": "User", "login": "example"}
+        del self.client.protection["required_pull_request_reviews"]["bypass_pull_request_allowances"]
+        opener = FakeOpener(responses)
+        api = collector.GitHub("workflow", opener, protection_token="rules")
+        self.client.branch_allowances = api.branch_allowances
+        return opener
+
+    def test_personal_repo_verifies_omitted_allowances_twice(self):
+        opener = self.personal_client(FakeResponse(personal_rules()), FakeResponse(personal_rules()))
+        self.assertTrue(release_gate.evaluate(self.snapshot())["eligible"])
+        self.assertEqual(len(opener.requests), 2)
+        for req in opener.requests:
+            self.assertEqual(req.full_url, collector.API + "/graphql")
+            self.assertEqual(req.get_method(), "POST")
+            self.assertEqual(req.get_header("Authorization"), "Bearer rules")
+            body = json.loads(req.data)
+            self.assertEqual(body["variables"], {"owner": "example", "name": "project"})
+            self.assertIn("bypassPullRequestAllowances", body["query"])
+            self.assertNotIn("mutation", body["query"])
+
+    def test_personal_fallback_never_overrides_rest_evidence(self):
+        opener = self.personal_client()
+        reviews = self.client.protection["required_pull_request_reviews"]
+        for value in (None, {}, {"users": [], "teams": []}, {"users": [1], "teams": [], "apps": []}):
+            reviews["bypass_pull_request_allowances"] = value
+            with self.assertRaises(collector.CollectionError):
+                self.snapshot()
+        del reviews["bypass_pull_request_allowances"]
+        for owner in (None, {"type": "Organization", "login": "example"}, {"type": "User", "login": "other"}):
+            self.client.repository["owner"] = owner
+            with self.assertRaises(collector.CollectionError):
+                self.snapshot()
+        self.assertEqual(opener.requests, [])
+
+    def test_personal_graphql_rejects_partial_or_changed_evidence(self):
+        for path, value in (
+            ("nameWithOwner", "other/project"), ("isInOrganization", True), ("owner.__typename", "Organization"),
+            ("defaultBranchRef.name", "dev"), ("defaultBranchRef.target.oid", TAG_SHA),
+            ("defaultBranchRef.branchProtectionRule.pattern", "other"),
+            ("defaultBranchRef.branchProtectionRule", None),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances", None),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances.totalCount", 1),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances.totalCount", False),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances.nodes", [{"id": "actor"}]),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances.pageInfo.hasNextPage", True),
+            ("defaultBranchRef.branchProtectionRule.bypassPullRequestAllowances.pageInfo", {}),
+        ):
+            with self.subTest(path=path, value=value):
+                self.client = FixtureClient()
+                data = personal_rules()
+                item = data["data"]["repository"]
+                *keys, field = path.split(".")
+                for key in keys:
+                    item = item[key]
+                item[field] = value
+                self.personal_client(FakeResponse(personal_rules()), FakeResponse(data))
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+        for response in (FakeResponse({**personal_rules(), "errors": [{"message": "denied"}]}),
+                         FakeResponse({"data": None}), FakeResponse({}), FakeResponse(None),
+                         error.HTTPError(collector.API, 403, "error", {}, None)):
+            self.client = FixtureClient()
+            self.personal_client(response)
+            with self.assertRaises(collector.CollectionError):
+                self.snapshot()
 
     def test_branch_protection_fields_fail_closed(self):
         changes = (

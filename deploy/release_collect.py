@@ -14,6 +14,22 @@ API = "https://api.github.com"
 PAGE_SIZE = 100
 MAX_PAGES = 100
 MAX_TAG_DEPTH = 32
+ALLOWANCES_QUERY = """
+query BranchAllowances($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner isInOrganization owner { __typename }
+    defaultBranchRef {
+      name target { oid }
+      branchProtectionRule {
+        pattern
+        bypassPullRequestAllowances(first: 1) {
+          totalCount nodes { id } pageInfo { hasNextPage }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 class CollectionError(Exception):
@@ -37,7 +53,7 @@ class GitHub:
         url = API + path
         if params:
             url += "?" + parse.urlencode(params)
-        # Administration: read is only needed for the branch protection endpoint.
+        # Keep the dedicated credential out of all unrelated REST requests.
         token = self.token
         if self.protection_token and re.fullmatch(r"/repos/[^/]+/[^/]+/branches/[^/]+/protection", path):
             token = self.protection_token
@@ -46,6 +62,20 @@ class GitHub:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         })
+        return self._request(req)
+
+    def branch_allowances(self, owner, name):
+        payload = {"query": ALLOWANCES_QUERY, "variables": {"owner": owner, "name": name}}
+        req = request.Request(API + "/graphql", data=json.dumps(payload).encode(), headers={
+            "Authorization": "Bearer " + (self.protection_token or self.token),
+            "Content-Type": "application/json",
+        })
+        data, _ = self._request(req)
+        if not isinstance(data, dict) or "errors" in data or not isinstance(data.get("data"), dict):
+            raise CollectionError("api_error")
+        return data["data"].get("repository")
+
+    def _request(self, req):
         try:
             with self.opener.open(req, timeout=30) as response:
                 if response.status != 200:
@@ -142,6 +172,29 @@ def resolve_tag(client, repo_path, tag):
     raise CollectionError("invalid_target_tag")
 
 
+def verify_personal_allowances(client, repository, repo, branch_name, sha):
+    # Personal repositories can omit the entire REST field. Require positive
+    # evidence of an empty connection on this exact branch and revision.
+    owner, name = repo.split("/")
+    info = repository.get("owner")
+    if not isinstance(info, dict) or info.get("type") != "User" or info.get("login") != owner:
+        raise CollectionError("invalid_default_branch")
+    result = client.branch_allowances(owner, name)
+    try:
+        ref = result["defaultBranchRef"]
+        rule = ref["branchProtectionRule"]
+        actors = rule["bypassPullRequestAllowances"]
+        if (result["nameWithOwner"] == repo and result["isInOrganization"] is False
+                and result["owner"]["__typename"] == "User" and ref["name"] == branch_name
+                and ref["target"]["oid"] == sha and rule["pattern"] == branch_name
+                and type(actors["totalCount"]) is int and actors["totalCount"] == 0
+                and actors["nodes"] == [] and actors["pageInfo"]["hasNextPage"] is False):
+            return
+    except (KeyError, TypeError):
+        pass
+    raise CollectionError("invalid_default_branch")
+
+
 def protected_default_branch(client, repo_path, repo, sha, expected_branch=None):
     repository, _ = client.get(repo_path)
     if (not isinstance(repository, dict) or repository.get("full_name") != repo
@@ -174,8 +227,10 @@ def protected_default_branch(client, repo_path, repo, sha, expected_branch=None)
             or reviews.get("dismiss_stale_reviews") is not True):
         raise CollectionError("invalid_default_branch")
     bypass = reviews.get("bypass_pull_request_allowances")
-    if (not isinstance(bypass, dict)
-            or any(bypass.get(kind) != [] for kind in ("users", "teams", "apps"))):
+    if "bypass_pull_request_allowances" not in reviews:
+        verify_personal_allowances(client, repository, repo, branch_name, sha)
+    elif (not isinstance(bypass, dict)
+          or any(bypass.get(kind) != [] for kind in ("users", "teams", "apps"))):
         raise CollectionError("invalid_default_branch")
     for name, enabled in (("enforce_admins", True), ("allow_force_pushes", False),
                           ("allow_deletions", False)):
