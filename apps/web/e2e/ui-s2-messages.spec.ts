@@ -122,10 +122,19 @@ test('S2-01 搜索筛选分页、菜单键盘与错误空态恢复', async ({ pa
   await page.getByRole('button', { name: '清空我的消息', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '清空我的消息' });
   await expect(dialog).toContainText('不受当前筛选');
+  // Escape must return focus even after it has actually moved into the dialog.
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(summary).toBeFocused();
   await page.setViewportSize({ width: 390, height: 844 });
+  await summary.click();
+  await page.getByRole('button', { name: '清空我的消息', exact: true }).click();
+  const cancel = dialog.getByRole('button', { name: '取消', exact: true });
+  await expect(cancel).toBeFocused();
+  await cancel.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(summary).toBeFocused();
   mode.value = 'error';
   await page.getByRole('button', { name: '刷新', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('加载失败');

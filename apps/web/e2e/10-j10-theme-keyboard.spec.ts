@@ -85,12 +85,7 @@ test('J10c 纯键盘：跳过链接 / 焦点可见 / Esc 关闭弹窗', async ({
   await page.getByRole('button', { name: '清空我的消息', exact: true }).click();
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toBeVisible();
-  await page.waitForTimeout(120);
-  expect(
-    await page.evaluate(() =>
-      document.querySelector('[role="dialog"]')?.contains(document.activeElement),
-    ),
-  ).toBe(true);
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
   // Q-11: Tab is trapped inside the dialog (forward and backward wrapping).
   const tabStayedInside = async () => {
     const tags: string[] = [];
@@ -121,4 +116,5 @@ test('J10c 纯键盘：跳过链接 / 焦点可见 / Esc 关闭弹窗', async ({
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+  await expect(page.locator('.messages-more summary')).toBeFocused();
 });

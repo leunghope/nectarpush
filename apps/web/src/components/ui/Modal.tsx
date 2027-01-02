@@ -1,6 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
+
+const focusableSelector =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Modal({
   open,
@@ -19,14 +22,23 @@ export function Modal({
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  // Capture the opener once per dialog, even if a render replaces onClose.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    cardRef.current?.querySelector<HTMLElement>(focusableSelector)?.focus();
+    return () => {
+      document.body.style.overflow = prev;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
     if (!open) return;
     const focusables = () =>
-      Array.from(
-        cardRef.current?.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      ).filter((el) => el.offsetParent !== null);
+      Array.from(cardRef.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? []).filter((el) => el.offsetParent !== null);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -53,20 +65,7 @@ export function Modal({
       }
     };
     document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    // move focus into the dialog
-    const t = window.setTimeout(() => {
-      const focusable = cardRef.current?.querySelector<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      focusable?.focus();
-    }, 20);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-      window.clearTimeout(t);
-    };
+    return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
   if (!open) return null;
