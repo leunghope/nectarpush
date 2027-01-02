@@ -2,9 +2,9 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## 0.5.0（候选）
+## [0.5.0] - 2027-01-02
 
-计划使用 Git 标签 `v0.5.0` 和镜像标签 `0.5.0`。当前为本地候选，正式发布前镜像可用性待确认。
+[v0.5.0](https://github.com/leunghope/nectarpush/releases/tag/v0.5.0) 提供 `ghcr.io/leunghope/nectarpush:0.5.0`，支持 Linux amd64 和 arm64。正式发布后，`latest` 已于同日[更新至该版本](https://github.com/leunghope/nectarpush/actions/runs/53312777312)，沿用原多架构清单和两个平台的镜像摘要。
 
 ### 变更
 
@@ -15,7 +15,7 @@
 
 ### 验证状态
 
-- 本节描述本地实现。历史环境中的验证范围见[部署指南](docs/DEPLOYMENT.md)与[数据库支持](docs/DATABASE.md)，当前候选版本的发布验证待完成。
+- [主分支基础 CI](https://github.com/leunghope/nectarpush/actions/runs/53310865665) 和[双架构镜像验证](https://github.com/leunghope/nectarpush/actions/runs/53311403535)均已通过。[发布工作流](https://github.com/leunghope/nectarpush/actions/runs/53311616221)在两个原生平台上按摘要拉取镜像，验证了非 root 运行、只读根文件系统、健康状态、版本和提交。
 
 ## [0.3.0] - 2026-12-29
 

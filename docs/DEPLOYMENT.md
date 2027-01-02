@@ -14,7 +14,7 @@
 | 使用 Go 发布版 | [默认 Compose](../deploy/docker-compose.yml) | 默认镜像标签为 `0.5.0`，可用 `NECTARPUSH_VERSION` 指定 Go 标签 |
 | 从源码构建 Go | [Go Dockerfile](../deploy/Dockerfile.go) | 使用独立本地标签，见[Go 版](#go-版) |
 
-项目只维护 Go 单一后端。当前 0.5.0 为候选版本，计划使用 Git 标签 `v0.5.0` 和镜像标签 `0.5.0`。正式发布前镜像可用性待确认；源码构建使用独立标签。历史 Node 0.2.1 不再作为部署或回滚选项，不提供 Node 回滚编排和验证。
+项目只维护 Go 后端。[v0.5.0 正式版](https://github.com/leunghope/nectarpush/releases/tag/v0.5.0) 的镜像 `ghcr.io/leunghope/nectarpush:0.5.0` 支持 Linux amd64 和 arm64。`latest` 已更新至 `0.5.0`，后续可能随新版本变化。源码构建使用独立标签。历史 Node 0.2.1 不再作为部署或回滚选项，不提供 Node 回滚编排和验证。
 
 Go 正式镜像以固定非 root 用户 `10001:10001` 运行，运行阶段只授予 `/data` 写权限。升级镜像不会自动修改宿主机目录权限；对已有目录的属主调整必须由维护者在独立副本验证后获授权执行。
 
@@ -97,7 +97,7 @@ cd deploy && (
 
 ### 单容器运行发布版
 
-在 `deploy/` 下运行。此例仅绑定本机回环地址。示例标签为候选版本 `0.5.0`，正式发布前镜像可用性待确认；运行时使用已确认可用的版本。
+在 `deploy/` 下运行。此例固定使用 `0.5.0` 镜像，仅绑定本机回环地址。
 
 ```bash
 docker run -d --name nectarpush \
@@ -112,7 +112,7 @@ docker run -d --name nectarpush \
 
 在 `deploy/` 下选择一条路径。Compose 需要 `deploy/.env`（或环境）中已设置 `SESSION_SECRET` 与绝对路径 `NP_DATA_DIR`，且 `NP_DATA_DIR` 必须已存在、是目录并赋给 `10001:10001`。**Compose 命令统一走 `bash deploy/compose.sh <子命令>`**：包装器切到 `deploy/` 后先做预检（读取 `deploy/.env` 或透传的 `--env-file`，shell 环境优先），拒绝缺失/空白的 `SESSION_SECRET`、缺失/空/相对（即使相对目录已存在）/不存在/非目录的 `NP_DATA_DIR`（退出码 2，不调用 docker，诊断不回显密钥）；预检通过但本机无 `docker` 时返回 127。直接调用 `docker compose` 只具备 Compose 自身的 `${NP_DATA_DIR:?}` 非空校验与 `create_host_path:false`，**不会执行绝对路径预检**。旧版只设置 `PORT` 的部署可以沿用原宿主机端口。升级后仅绑定回环地址，原先直接访问宿主机 IP 的客户端需要改用反向代理。从其他主机访问时请在本机反代（如 nginx）终止 TLS 并转发到 `127.0.0.1` 上的实际宿主机端口，或在隔离测试环境自备 Compose override 显式放开绑定（本仓库未提供该 override）。首次改密完成前限制外部访问。
 
-**启动 Go 正式版**。生产实例固定已发布的 Go 版本。旧配置中的 `NECTARPUSH_VERSION` 会覆盖默认标签，切换前先核对实际镜像名。以下命令使用已确认发布且可用的镜像；候选版本正式发布前需显式指定可用标签。
+**启动 Go 正式版**。生产实例应固定镜像版本。旧配置中的 `NECTARPUSH_VERSION` 会覆盖默认标签。升级到 `0.5.0` 时，请确认 `config --images` 输出的是 `ghcr.io/leunghope/nectarpush:0.5.0`，再拉取和启动镜像。
 
 ```bash
 bash deploy/compose.sh config --quiet &&

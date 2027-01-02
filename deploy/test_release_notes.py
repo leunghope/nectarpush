@@ -43,11 +43,12 @@ class ReleaseNotesTests(unittest.TestCase):
                 with self.assertRaises(release_notes.ReleaseNotesError):
                     release_notes.extract_notes(changelog, "0.5.0")
 
-    def test_real_candidate_is_recognized(self):
+    def test_published_050_notes_are_recognized(self):
         with (ROOT / "CHANGELOG.md").open(encoding="utf-8", newline="") as source:
             body = release_notes.extract_notes(source.read(), "0.5.0")
-        self.assertIn("当前为本地候选", body)
-        self.assertIn("当前候选版本的发布验证待完成", body)
+        self.assertIn("https://github.com/leunghope/nectarpush/releases/tag/v0.5.0", body)
+        self.assertIn("ghcr.io/leunghope/nectarpush:0.5.0", body)
+        self.assertNotIn("候选", body)
         self.assertNotIn("## [0.3.0]", body)
 
     def test_cli_outputs_body_and_redacts_invalid_input(self):
