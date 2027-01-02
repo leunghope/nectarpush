@@ -12,7 +12,7 @@ Self-hosted notifications with a web console, a push API and webhook triggers.
 
 ## 从这里开始
 
-当前本地代码为 **0.5.0 候选版本**，计划使用 Git 标签 `v0.5.0` 和镜像标签 `0.5.0`。正式发布前，镜像可用性待确认。
+**[NectarPush v0.5.0](https://github.com/leunghope/nectarpush/releases/tag/v0.5.0) 已发布**，支持 Linux amd64 和 arm64。首次试用可拉取 `ghcr.io/leunghope/nectarpush:latest`，生产部署建议固定使用 `ghcr.io/leunghope/nectarpush:0.5.0`。
 
 从 **v0.3.0** 起，正式镜像使用 Go 后端，单个进程提供工作台和 API。从 v0.3.0 起 Go 是唯一受支持的正式后端；Node 后端与回滚编排已按 2026-12-29 决定退役，不再提供部署或回滚选项。已有 SQLite 数据可先[备份数据](docs/DEPLOYMENT.md#备份与恢复)，再按独立副本验证升级。
 
