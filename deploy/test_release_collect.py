@@ -14,6 +14,7 @@ import release_gate
 
 SHA = "a" * 40
 TAG_SHA = "b" * 40
+TREE = "c" * 40
 REPO = "/repos/example/project"
 
 
@@ -63,6 +64,7 @@ class FixtureClient:
         self.repository = {"full_name": "example/project", "permissions": {"pull": True, "push": False},
                            "default_branch": "main"}
         self.branch = {"name": "main", "protected": True, "commit": {"sha": SHA}}
+        self.commit = {"sha": SHA, "tree": {"sha": TREE}}
         self.collaborators = []
         self.pulls = [{"number": 1, "state": "closed", "merged_at": "2026-12-31T23:59:59Z",
                        "merge_commit_sha": SHA, "base": {"ref": "main", "repo": {"full_name": "example/project"}}}]
@@ -90,6 +92,8 @@ class FixtureClient:
         self.calls.append((path, params))
         if path == REPO:
             return copy.deepcopy(self.repository), None
+        if path == REPO + "/git/commits/" + SHA:
+            return copy.deepcopy(self.commit), None
         if path == REPO + "/branches/" + collector.parse.quote(self.repository.get("default_branch", ""), safe="") + "/protection":
             return copy.deepcopy(self.protection), None
         if path == REPO + "/branches/" + collector.parse.quote(self.repository.get("default_branch", ""), safe=""):
@@ -674,6 +678,40 @@ class SoloReleaseTests(unittest.TestCase):
 
     def snapshot(self, before_tag=False):
         return collector.collect(self.client, self.env, self.event, SHA, {"version": "1.2.3"}, before_tag=before_tag)
+
+    def test_omitted_permissions_require_reading_the_checked_out_commit_twice(self):
+        del self.client.repository["permissions"]
+        self.client.repository["private"] = False
+        with mock.patch.object(collector.subprocess, "run") as git:
+            git.return_value.stdout = TREE + "\n"
+            self.assertTrue(release_gate.evaluate(self.snapshot())["eligible"])
+            self.env["GITHUB_REF"] = self.event["ref"] = "refs/heads/main"
+            self.event["inputs"]["action"] = "validate"
+            self.client.tags = []
+            self.assertTrue(release_gate.check_candidate(self.snapshot(True))["ready_for_tag"])
+            self.assertEqual(self.client.calls.count((REPO + "/git/commits/" + SHA, None)), 4)
+            self.assertEqual(git.call_args.args[0], ["git", "rev-parse", "--verify", SHA + "^{tree}"])
+
+    def test_omitted_permissions_reject_incomplete_or_changed_proof(self):
+        del self.client.repository["permissions"]
+        with mock.patch.object(collector.subprocess, "run") as git:
+            git.return_value.stdout = TREE
+            for fields in ({}, {"private": True}, {"private": False, "id": 2},
+                           *({"private": False, "permissions": value} for value in
+                             (None, {}, {"pull": 1}, {"pull": False}))):
+                with self.subTest(fields=fields), mock.patch.dict(self.client.repository, fields):
+                    with self.assertRaises(collector.CollectionError):
+                        self.snapshot()
+            git.assert_not_called()
+            self.client.repository["private"] = False
+            for commit in (None, {}, {"sha": TAG_SHA, "tree": {"sha": TREE}}, {"sha": SHA},
+                           {"sha": SHA, "tree": {}}, {"sha": SHA, "tree": {"sha": TAG_SHA}}):
+                with self.subTest(commit=commit), mock.patch.object(self.client, "commit", commit):
+                    with self.assertRaises(collector.CollectionError):
+                        self.snapshot()
+            git.side_effect = [mock.Mock(stdout=TREE), mock.Mock(stdout=TAG_SHA)]
+            with self.assertRaises(collector.CollectionError):
+                self.snapshot()
 
     def test_owner_only_is_verified_twice_and_never_waives_pull_or_bypass_checks(self):
         del self.reviews["bypass_pull_request_allowances"]
