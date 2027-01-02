@@ -43,6 +43,31 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.doc = workflow('docker-publish.yml')
 
+    def assert_readiness_contract(self, job):
+        expected = ("github.event_name == 'workflow_dispatch' && inputs.action == 'validate' && "
+                    "github.ref == 'refs/heads/main' && github.repository == 'leunghope/nectarpush'")
+        self.assertEqual(normalize(job['if']), normalize(expected))
+        self.assertEqual(set(job), {'name', 'if', 'runs-on', 'permissions', 'steps'})
+        self.assertEqual(job['runs-on'], 'ubuntu-latest')
+        self.assertEqual(len(job['steps']), 5)
+        checkout, begin, check, cleanup, upload = job['steps']
+        self.assertEqual(checkout, {'uses': 'actions/checkout@v4', 'with': {'persist-credentials': False}})
+        self.assertEqual(begin, {'name': 'Register isolated run',
+                                 'run': 'python3 -B scripts/lifecycle.py ci-begin'})
+        self.assertEqual(check['name'], 'Verify main release readiness')
+        self.assertEqual(set(check), {'name', 'env', 'run'})
+        self.assertEqual(cleanup['if'], 'always()')
+        self.assertEqual(cleanup['env'], {'NP_JOB_RESULT': '${{ job.status }}'})
+        self.assertEqual([line.strip() for line in cleanup['run'].strip().splitlines()], [
+            'if [ -n "${NP_RUN_ID:-}" ]; then', 'exec python3 -B scripts/lifecycle.py ci-finish', 'fi',
+        ])
+        self.assertEqual(upload['if'], 'always()')
+        self.assertEqual(upload['uses'], 'actions/upload-artifact@v4')
+        self.assertEqual(upload['with']['name'], 'resources-readiness')
+        self.assertEqual(upload['with']['path'], '${{ env.NP_RUN_RECORD }}')
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        self.assertEqual(str(upload['with']['retention-days']), '7')
+
     def assert_publish_contract(self, doc):
         triggers = doc['on']
         self.assertEqual(set(triggers), {'push', 'workflow_dispatch'})
@@ -57,18 +82,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIs(inputs['promote_latest']['required'], True)
 
         jobs = doc['jobs']
-        self.assertEqual(set(jobs), {'preflight', 'validate', 'build', 'merge'})
+        self.assertEqual(set(jobs), {'readiness', 'preflight', 'validate', 'build', 'merge'})
+        self.assert_readiness_contract(jobs['readiness'])
         publish = "github.event_name == 'workflow_dispatch' && inputs.action == 'publish-image'"
         validate = "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'validate')"
         for name in ('preflight', 'build'):
             self.assertEqual(normalize(jobs[name]['if']), normalize(publish))
         self.assertEqual(normalize(jobs['validate']['if']), normalize(validate))
+        for name in ('preflight', 'validate'):
+            self.assertNotIn('needs', jobs[name])
         self.assertEqual(jobs['build'].get('needs'), ['preflight'])
         self.assertEqual(jobs['merge'].get('needs'), ['build'])
         self.assertNotIn('if', jobs['merge'])
         self.assertEqual(jobs['validate']['permissions'], {'contents': 'read'})
-        self.assertEqual(jobs['preflight']['permissions'],
-                         {'contents': 'read', 'actions': 'read', 'packages': 'read'})
+        self.assertEqual(jobs['build']['permissions'], {'contents': 'read', 'packages': 'write'})
+        read_permissions = {'contents': 'read', 'actions': 'read', 'checks': 'read',
+                            'pull-requests': 'read', 'packages': 'read'}
+        for name in ('readiness', 'preflight'):
+            self.assertEqual(jobs[name]['permissions'], read_permissions)
+        self.assertEqual(jobs['merge']['permissions'], {**read_permissions, 'packages': 'write'})
         for item in jobs['validate']['steps']:
             if 'uses' in item:
                 self.assertIn(item['uses'], {'actions/checkout@v4',
@@ -80,17 +112,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
             for item in job['steps']:
                 self.assertNotIn('continue-on-error', item)
         for name, check_name in (
+            ('readiness', 'Verify main release readiness'),
             ('preflight', 'Collect and validate trusted release inputs'),
             ('merge', 'Recheck release inputs immediately before manifest publication'),
         ):
             check = step(jobs[name], check_name)
-            self.assertEqual(check['run'].strip(), 'python3 -B deploy/release_collect.py')
+            args = ' --check-main' if name == 'readiness' else ''
+            self.assertEqual(check['run'].strip(), 'python3 -B deploy/release_collect.py' + args)
             self.assertNotIn('if', check)
             self.assertEqual(check['env'], {
                 'GITHUB_TOKEN': '${{ github.token }}',
                 'NP_BRANCH_PROTECTION_TOKEN': '${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}',
             })
-        self.assertEqual(str(doc).count('secrets.NP_BRANCH_PROTECTION_TOKEN'), 2)
+        self.assertEqual(str(doc).count('secrets.NP_BRANCH_PROTECTION_TOKEN'), 3)
+        self.assertEqual(str(doc).count('NP_BRANCH_PROTECTION_TOKEN'), 6)
         merge = jobs['merge']
         self.assertLess(merge['steps'].index(step(merge, 'Recheck release inputs immediately before manifest publication')),
                         merge['steps'].index(step(merge, 'Create multi-arch manifest')))
@@ -195,6 +230,26 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_negative_mutations(self):
         mutations = {
+            '允许其他分支预检': lambda doc: doc['jobs']['readiness'].update(
+                {'if': doc['jobs']['readiness']['if'].replace('refs/heads/main', 'refs/heads/dev')}),
+            '允许其他仓库预检': lambda doc: doc['jobs']['readiness'].update(
+                {'if': doc['jobs']['readiness']['if'].replace('leunghope/nectarpush', 'other/nectarpush')}),
+            '标签推送可以运行预检': lambda doc: doc['jobs']['readiness'].update(
+                {'if': doc['jobs']['validate']['if']}),
+            '预检获得包写权限': lambda doc: doc['jobs']['readiness']['permissions'].update(packages='write'),
+            '预检依赖镜像发布': lambda doc: doc['jobs']['readiness'].update(needs=['merge']),
+            '预检跳过核验': lambda doc: step(doc['jobs']['readiness'], 'Verify main release readiness').update(
+                {'if': 'false'}),
+            '预检使用正式发布入口': lambda doc: step(doc['jobs']['readiness'], 'Verify main release readiness').update(
+                run='python3 -B deploy/release_collect.py'),
+            '正式发布使用预检入口': lambda doc: step(doc['jobs']['preflight'], 'Collect and validate trusted release inputs').update(
+                run='python3 -B deploy/release_collect.py --check-main'),
+            '预检失败未清理资源': lambda doc: step(doc['jobs']['readiness'], 'Confirm resource cleanup').update(
+                {'if': 'success()'}),
+            '正式校验缺少检查读取权限': lambda doc: doc['jobs']['preflight']['permissions'].pop('checks'),
+            '清单发布给予 PR 写权限': lambda doc: doc['jobs']['merge']['permissions'].update({'pull-requests': 'write'}),
+            '保护令牌暴露给镜像验证': lambda doc: doc['jobs']['validate'].update(
+                env={'TOKEN': '${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}'}),
             '保护令牌暴露给构建任务': lambda doc: doc['jobs']['build'].__setitem__(
                 'env', {'TOKEN': '${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}'}),
             '缺少 preflight 依赖': lambda doc: doc['jobs']['build'].pop('needs'),

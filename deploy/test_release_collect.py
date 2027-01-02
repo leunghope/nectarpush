@@ -48,6 +48,8 @@ class FakeOpener:
 
 def run(run_id=10, attempt=1, created="2027-01-01T00:00:00Z", conclusion="success"):
     return {"id": run_id, "run_attempt": attempt, "path": ".github/workflows/ci.yml",
+            "head_branch": "main", "check_suite_id": 1234,
+            "repository": {"full_name": "example/project"}, "head_repository": {"full_name": "example/project"},
             "event": "push", "head_sha": SHA, "status": "completed",
             "conclusion": conclusion, "created_at": created}
 
@@ -61,8 +63,19 @@ class FixtureClient:
         self.repository = {"full_name": "example/project", "permissions": {"pull": True, "push": False},
                            "default_branch": "main"}
         self.branch = {"name": "main", "protected": True, "commit": {"sha": SHA}}
+        self.collaborators = []
+        self.pulls = [{"number": 1, "state": "closed", "merged_at": "2026-12-31T23:59:59Z",
+                       "merge_commit_sha": SHA, "base": {"ref": "main", "repo": {"full_name": "example/project"}}}]
+        self.checks = [{"url": f"{collector.API}{REPO}/check-runs/{idx}", "head_sha": SHA,
+                        "check_suite": {"id": 1234}, "app": {"id": 15368, "slug": "github-actions"},
+                        "name": name, "status": "completed", "conclusion": "success"}
+                       for idx, name in enumerate(sorted(release_gate.REQUIRED_JOBS), 1)]
+        self.tags = [{"name": "v1.2.3", "commit": {"sha": SHA}}]
         self.protection = {
-            "required_status_checks": {"contexts": sorted(release_gate.REQUIRED_JOBS)},
+            "required_status_checks": {"strict": True, "contexts": sorted(release_gate.REQUIRED_JOBS),
+                                       "checks": [{"context": name, "app_id": 15368}
+                                                  for name in sorted(release_gate.REQUIRED_JOBS)]},
+            "required_conversation_resolution": {"enabled": True},
             "required_pull_request_reviews": {
                 "required_approving_review_count": 1,
                 "dismiss_stale_reviews": True,
@@ -94,16 +107,23 @@ class FixtureClient:
 
     def pages(self, path, params=None, key=None):
         self.calls.append((path, params))
+        if path == REPO + "/collaborators" and params == {"affiliation": "all"}:
+            return copy.deepcopy(self.collaborators)
+        if path == REPO + "/commits/" + SHA + "/pulls":
+            return copy.deepcopy(self.pulls)
+        if path == REPO + "/commits/" + SHA + "/check-runs" and params == {"filter": "all"} and key == "check_runs":
+            return copy.deepcopy(self.checks)
         if path.endswith("/actions/workflows/ci.yml/runs"):
             return copy.deepcopy(self.runs)
         if path.endswith("/jobs"):
             parts = path.split("/")
             run_id, attempt = int(parts[-4]), int(parts[-2])
             return [{"name": name, "run_id": run_id, "run_attempt": attempt,
+                     "head_sha": SHA, "check_run_url": f"{collector.API}{REPO}/check-runs/{idx}",
                      "status": "completed", "conclusion": "success"}
-                    for name in release_gate.REQUIRED_JOBS]
+                    for idx, name in enumerate(sorted(release_gate.REQUIRED_JOBS), 1)]
         if path.endswith("/tags"):
-            return [{"name": "v1.2.3", "commit": {"sha": SHA}}]
+            return copy.deepcopy(self.tags)
         if path.endswith("/releases"):
             return []
         if path.endswith("/versions"):
@@ -198,17 +218,20 @@ class PaginationTests(unittest.TestCase):
                     [FakeResponse(first, link), FakeResponse(second)]))
                 self.assertEqual(client.pages(path, key=key), list(range(101)))
 
-    def test_protection_token_is_limited_to_the_rules_endpoint(self):
+    def test_protection_token_is_limited_to_rules_and_pinned_collaborators(self):
         branch = REPO + "/branches/release%2Fmain"
         paths = [REPO, branch, branch + "/protection", REPO + "/actions/runs/10",
-                 "/users/example/packages/container/project/versions", branch + "/protection"]
+                 "/users/example/packages/container/project/versions", branch + "/protection",
+                 REPO + "/collaborators", "/repos/leunghope/nectarpush/collaborators",
+                 "/repos/leunghope/nectarpush/commits/" + SHA + "/pulls"]
         opener = FakeOpener([FakeResponse({}) for _ in paths])
         client = collector.GitHub("workflow", opener, protection_token="rules")
         for path in paths:
             client.get(path)
         self.assertEqual([req.get_header("Authorization") for req in opener.requests],
                          ["Bearer workflow", "Bearer workflow", "Bearer rules",
-                          "Bearer workflow", "Bearer workflow", "Bearer rules"])
+                          "Bearer workflow", "Bearer workflow", "Bearer rules",
+                          "Bearer workflow", "Bearer rules", "Bearer workflow"])
 
     def test_protection_read_error_does_not_retry_or_skip_validation(self):
         for token in (None, "", "rules"):
@@ -228,8 +251,9 @@ class PaginationTests(unittest.TestCase):
             with self.subTest(status=status):
                 failure = error.HTTPError("https://api.github.com", status, "error", {}, None)
                 client = collector.GitHub("synthetic-token", FakeOpener([failure]))
-                with self.assertRaises(collector.CollectionError):
+                with self.assertRaisesRegex(collector.CollectionError, f"^api_error_repository_{status}$"):
                     client.get("/test")
+                self.assertTrue(failure.closed)
         response = FakeResponse({})
         response.data = io.BytesIO(b'{invalid')
         with self.assertRaises(collector.CollectionError):
@@ -279,6 +303,48 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(all(job["run_attempt"] == 3 for job in data["jobs"]["jobs"]))
         self.assertIn((REPO + "/actions/runs/11/attempts/3/jobs", None), self.client.calls)
         self.assertEqual(release_gate.evaluate(data), {"eligible": True, "reason": "eligible"})
+
+    def test_only_default_branch_pushes_from_this_repository(self):
+        for key, value in (("head_branch", "ci/go-candidate-test"), ("head_repository", None),
+                           ("repository", {"full_name": "other/project"}), ("check_suite_id", True)):
+            with self.subTest(field=key), mock.patch.dict(self.client.runs[0], {key: value}):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+
+    def test_merged_pull_must_introduce_this_default_branch_commit(self):
+        valid = self.client.pulls[0]
+        for pulls in ([], [valid, valid], [None], [dict(valid, merged_at=None)], [dict(valid, state="open")],
+                      [dict(valid, merge_commit_sha=TAG_SHA)], [dict(valid, number=False)],
+                      [dict(valid, base={"ref": "dev", "repo": {"full_name": "example/project"}})],
+                      [dict(valid, base={"ref": "main", "repo": {"full_name": "other/project"}})]):
+            with self.subTest(pulls=pulls), mock.patch.object(self.client, "pulls", pulls):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+
+    def test_strict_checks_conversations_and_pinned_bindings(self):
+        rules = self.client.protection
+        checks = rules["required_status_checks"]
+        bindings = checks["checks"]
+        for target, key, value in ((rules, "required_conversation_resolution", {"enabled": False}),
+                                   (checks, "strict", False), (checks, "strict", 1), (checks, "checks", None),
+                                   (checks, "checks", bindings[1:]), (checks, "checks", bindings + bindings[:1]),
+                                   (bindings[0], "app_id", -1), (bindings[0], "app_id", None)):
+            with self.subTest(key=key, value=value), mock.patch.dict(target, {key: value}):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+
+    def test_checks_must_match_jobs_and_the_selected_suite(self):
+        check = self.client.checks[0]
+        for key, value in (("url", "unrelated"), ("name", "unrelated"), ("head_sha", TAG_SHA),
+                           ("status", "queued"), ("conclusion", "skipped"), ("check_suite", {"id": 4321}),
+                           ("app", None), ("app", {"id": 1, "slug": "github-actions"}),
+                           ("app", {"id": 15368, "slug": "other"})):
+            with self.subTest(field=key), mock.patch.dict(check, {key: value}):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+        self.client.checks.append(check)
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot()
 
     def test_failed_or_incomplete_latest_run_never_falls_back(self):
         for status, conclusion in (("completed", "failure"), ("in_progress", None)):
@@ -512,6 +578,8 @@ class CollectionTests(unittest.TestCase):
     def test_branch_name_is_encoded(self):
         self.client.repository["default_branch"] = "release/main"
         self.client.branch["name"] = "release/main"
+        self.client.pulls[0]["base"]["ref"] = "release/main"
+        self.client.runs[0]["head_branch"] = "release/main"
         self.snapshot()
         self.assertEqual(self.client.calls.count((REPO + "/branches/release%2Fmain", None)), 2)
 
@@ -589,6 +657,95 @@ class CollectionTests(unittest.TestCase):
         with mock.patch.object(self.client, "pages", side_effect=collector.CollectionError("api_error")):
             with self.assertRaises(collector.CollectionError):
                 self.snapshot()
+
+
+class SoloReleaseTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(collector, "SOLO_REPOSITORY", "example/project")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.env, self.event = context()
+        self.client = FixtureClient()
+        owner = {"type": "User", "login": "example", "id": 31916850}
+        self.client.repository.update(id=1456563979, owner=owner, fork=False)
+        self.client.collaborators = [dict(owner, permissions={"push": True, "maintain": True, "admin": True})]
+        self.reviews = self.client.protection["required_pull_request_reviews"]
+        self.reviews.update(required_approving_review_count=0, dismiss_stale_reviews=False)
+
+    def snapshot(self, before_tag=False):
+        return collector.collect(self.client, self.env, self.event, SHA, {"version": "1.2.3"}, before_tag=before_tag)
+
+    def test_owner_only_is_verified_twice_and_never_waives_pull_or_bypass_checks(self):
+        del self.reviews["bypass_pull_request_allowances"]
+        self.client.branch_allowances = mock.Mock(return_value=personal_rules()["data"]["repository"])
+        self.assertTrue(release_gate.evaluate(self.snapshot())["eligible"])
+        self.assertEqual(self.client.branch_allowances.call_count, 2)
+        self.assertEqual(self.client.calls.count((REPO + "/collaborators", {"affiliation": "all"})), 2)
+        self.assertEqual(self.client.calls.count((REPO + "/commits/" + SHA + "/pulls", None)), 2)
+        self.reviews["bypass_pull_request_allowances"] = {"users": [1], "teams": [], "apps": []}
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot()
+        del self.client.protection["required_pull_request_reviews"]
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot()
+
+    def test_solo_mode_is_not_inherited_by_other_repositories_or_owners(self):
+        repo = self.client.repository
+        owner = repo["owner"]
+        for target, field, value in ((repo, "id", 2), (repo, "fork", True), (repo, "owner", None),
+                                     (owner, "type", "Organization"), (owner, "login", "other"), (owner, "id", 2)):
+            with self.subTest(field=field), mock.patch.dict(target, {field: value}):
+                with self.assertRaisesRegex(collector.CollectionError, "invalid_solo_repository"):
+                    self.snapshot()
+        with mock.patch.object(collector, "SOLO_REPOSITORY", "example/other"):
+            with self.assertRaisesRegex(collector.CollectionError, "invalid_solo_repository"):
+                self.snapshot()
+
+    def test_missing_ambiguous_or_additional_writers_block_release(self):
+        owner, = self.client.collaborators
+        reader = {"id": 3, "login": "reviewer", "permissions": {"push": False, "maintain": False, "admin": False}}
+        self.client.collaborators.append(reader)
+        self.snapshot()
+        for group in ([], [reader], [owner, owner], [None], [dict(owner, login="other")],
+                      [dict(owner, permissions={"push": True})], [owner, dict(reader, permissions={"push": 0})],
+                      *([owner, dict(reader, permissions={**reader["permissions"], key: True})]
+                        for key in ("push", "maintain", "admin"))):
+            with self.subTest(group=group), mock.patch.object(self.client, "collaborators", group):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+
+    def test_no_fallback_if_access_or_pr_changes_mid_collection(self):
+        original = self.client.pages
+        for suffix in ("/collaborators", "/pulls"):
+            calls = 0
+            def pages(path, params=None, key=None):
+                nonlocal calls
+                if path.endswith(suffix):
+                    calls += 1
+                    if calls == 2:
+                        return []
+                return original(path, params, key)
+            with self.subTest(suffix=suffix), mock.patch.object(self.client, "pages", side_effect=pages):
+                with self.assertRaises(collector.CollectionError):
+                    self.snapshot()
+                self.assertEqual(calls, 2)
+
+    def test_only_main_validate_can_request_the_pre_tag_check(self):
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot(before_tag=True)
+        self.env["GITHUB_REF"] = self.event["ref"] = "refs/heads/main"
+        self.event["inputs"]["action"] = "validate"
+        with self.assertRaisesRegex(collector.CollectionError, "version_conflict"):
+            self.snapshot(before_tag=True)
+        self.client.tags = []
+        data = self.snapshot(before_tag=True)
+        self.assertTrue(release_gate.check_candidate(data)["ready_for_tag"])
+        self.assertFalse(release_gate.evaluate(data)["eligible"])
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot()
+        self.event["inputs"]["action"] = "publish-image"
+        with self.assertRaises(collector.CollectionError):
+            self.snapshot(before_tag=True)
 
 
 if __name__ == "__main__":

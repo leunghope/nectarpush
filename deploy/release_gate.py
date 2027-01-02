@@ -73,6 +73,17 @@ def _history_version(value):
 
 def evaluate(data):
     """返回仅包含资格和原因代码的结果，不读取外部状态。"""
+    return _evaluate(data, before_tag=False)
+
+
+def check_candidate(data):
+    """只读准备检查要求标签尚不存在，结果不授予发布资格。"""
+    result = _evaluate(data, before_tag=True)
+    return {"ready_for_tag": result["eligible"],
+            "reason": "ready_for_tag" if result["eligible"] else result["reason"]}
+
+
+def _evaluate(data, *, before_tag):
     def reject(reason):
         return {"eligible": False, "reason": reason}
 
@@ -137,7 +148,7 @@ def evaluate(data):
                                          or type(entry.get("prerelease")) is not bool):
                 return reject("invalid_inventory")
             if name == tag:
-                if field == "tag_name":
+                if field == "tag_name" or before_tag:
                     return reject("version_conflict")
                 if entry.get("object_type") != "commit" or entry.get("canonical_sha") != sha:
                     return reject("invalid_target_tag")
@@ -151,7 +162,7 @@ def evaluate(data):
             if (field == "tag_name" and existing == version and name != tag
                     and history is not None and history.group(4) is None):
                 return reject("version_conflict")
-    if not target_found:
+    if not before_tag and not target_found:
         return reject("invalid_target_tag")
 
     image = data.get("image")

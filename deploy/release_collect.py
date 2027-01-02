@@ -14,6 +14,11 @@ API = "https://api.github.com"
 PAGE_SIZE = 100
 MAX_PAGES = 100
 MAX_TAG_DEPTH = 32
+GITHUB_ACTIONS_ID = 15368
+# A fork, a transferred repository or a reused name must not inherit solo mode.
+SOLO_REPOSITORY = "leunghope/nectarpush"
+SOLO_REPOSITORY_ID = 1456563979
+SOLO_OWNER_ID = 31916850
 ALLOWANCES_QUERY = """
 query BranchAllowances($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
@@ -55,7 +60,8 @@ class GitHub:
             url += "?" + parse.urlencode(params)
         # Keep the dedicated credential out of all unrelated REST requests.
         token = self.token
-        if self.protection_token and re.fullmatch(r"/repos/[^/]+/[^/]+/branches/[^/]+/protection", path):
+        if self.protection_token and (re.fullmatch(r"/repos/[^/]+/[^/]+/branches/[^/]+/protection", path)
+                                      or path == f"/repos/{SOLO_REPOSITORY}/collaborators"):
             token = self.protection_token
         req = request.Request(url, headers={
             "Authorization": "Bearer " + token,
@@ -83,6 +89,14 @@ class GitHub:
                 data = json.load(response, object_pairs_hook=release_gate._unique_object,
                                  parse_constant=release_gate._reject_constant)
                 return data, response.headers.get("Link")
+        except error.HTTPError as exc:
+            # Report only the endpoint category and status, never the response or credentials.
+            endpoint = parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1]
+            if endpoint not in ("protection", "graphql", "collaborators", "pulls", "check-runs",
+                                "versions", "runs", "jobs", "tags", "releases"):
+                endpoint = "repository"
+            exc.close()
+            raise CollectionError(f"api_error_{endpoint}_{exc.code}") from None
         except (error.URLError, OSError, ValueError, UnicodeError, RecursionError):
             raise CollectionError("api_error") from None
 
@@ -195,6 +209,67 @@ def verify_personal_allowances(client, repository, repo, branch_name, sha):
     raise CollectionError("invalid_default_branch")
 
 
+def verify_sole_owner(client, repo_path, repository):
+    owner = repository.get("owner")
+    if (repository.get("full_name") != SOLO_REPOSITORY or repo_path != "/repos/" + SOLO_REPOSITORY
+            or repository.get("id") != SOLO_REPOSITORY_ID or repository.get("fork") is not False
+            or repository.get("default_branch") != "main" or not isinstance(owner, dict)
+            or owner.get("type") != "User" or owner.get("id") != SOLO_OWNER_ID
+            or owner.get("login") != SOLO_REPOSITORY.split("/")[0]):
+        raise CollectionError("invalid_solo_repository")
+    # GitHub's permission filters distinguish push, maintain and admin. Read all
+    # collaborators and verify effective write permission, including the owner.
+    found = False
+    for member in client.pages(repo_path + "/collaborators", {"affiliation": "all"}):
+        permissions = member.get("permissions") if isinstance(member, dict) else None
+        if (not isinstance(permissions, dict) or type(member.get("id")) is not int
+                or not member.get("login") or any(type(permissions.get(k)) is not bool
+                                                   for k in ("push", "maintain", "admin"))):
+            raise CollectionError("invalid_collaborators")
+        if member["id"] == SOLO_OWNER_ID:
+            if (found or member["login"] != owner["login"] or member.get("type") != "User"
+                    or not permissions["admin"] or not permissions["push"]):
+                raise CollectionError("invalid_collaborators")
+            found = True
+        elif permissions["push"] or permissions["maintain"] or permissions["admin"]:
+            raise CollectionError("multiple_writers")
+    if not found:
+        raise CollectionError("invalid_collaborators")
+
+
+def verify_merged_pull(client, repo_path, repo, branch, sha):
+    pulls = client.pages(repo_path + "/commits/" + sha + "/pulls")
+    if len(pulls) != 1 or not isinstance(pulls[0], dict):
+        raise CollectionError("invalid_merge")
+    pull = pulls[0]
+    base = pull.get("base")
+    if (type(pull.get("number")) is not int or pull["number"] <= 0 or pull.get("state") != "closed"
+            or not isinstance(pull.get("merged_at"), str) or not pull["merged_at"]
+            or pull.get("merge_commit_sha") != sha or not isinstance(base, dict)
+            or base.get("ref") != branch or not isinstance(base.get("repo"), dict)
+            or base["repo"].get("full_name") != repo):
+        raise CollectionError("invalid_merge")
+
+
+def verify_required_checks(checks):
+    contexts = checks.get("contexts")
+    bindings = checks.get("checks")
+    if (checks.get("strict") is not True or not isinstance(contexts, list)
+            or any(not isinstance(context, str) or not context.strip() for context in contexts)
+            or not release_gate.REQUIRED_JOBS.issubset(contexts) or not isinstance(bindings, list)):
+        raise CollectionError("invalid_default_branch")
+    bound = set()
+    for binding in bindings:
+        name = binding.get("context") if isinstance(binding, dict) else None
+        if not isinstance(name, str) or not name or name in bound:
+            raise CollectionError("invalid_default_branch")
+        if name in release_gate.REQUIRED_JOBS and binding.get("app_id") != GITHUB_ACTIONS_ID:
+            raise CollectionError("invalid_check_source")
+        bound.add(name)
+    if not release_gate.REQUIRED_JOBS.issubset(bound):
+        raise CollectionError("invalid_check_source")
+
+
 def protected_default_branch(client, repo_path, repo, sha, expected_branch=None):
     repository, _ = client.get(repo_path)
     if (not isinstance(repository, dict) or repository.get("full_name") != repo
@@ -218,13 +293,13 @@ def protected_default_branch(client, repo_path, repo, sha, expected_branch=None)
     reviews = protection.get("required_pull_request_reviews")
     if not isinstance(checks, dict) or not isinstance(reviews, dict):
         raise CollectionError("invalid_default_branch")
-    contexts = checks.get("contexts")
-    if (not isinstance(contexts, list)
-            or any(not isinstance(context, str) or not context.strip() for context in contexts)
-            or not release_gate.REQUIRED_JOBS.issubset(contexts)
-            or type(reviews.get("required_approving_review_count")) is not int
-            or reviews["required_approving_review_count"] < 1
-            or reviews.get("dismiss_stale_reviews") is not True):
+    verify_required_checks(checks)
+    count = reviews.get("required_approving_review_count")
+    if type(count) is not int or not 0 <= count <= 6:
+        raise CollectionError("invalid_default_branch")
+    if count == 0:
+        verify_sole_owner(client, repo_path, repository)
+    elif reviews.get("dismiss_stale_reviews") is not True:
         raise CollectionError("invalid_default_branch")
     bypass = reviews.get("bypass_pull_request_allowances")
     if "bypass_pull_request_allowances" not in reviews:
@@ -232,12 +307,36 @@ def protected_default_branch(client, repo_path, repo, sha, expected_branch=None)
     elif (not isinstance(bypass, dict)
           or any(bypass.get(kind) != [] for kind in ("users", "teams", "apps"))):
         raise CollectionError("invalid_default_branch")
-    for name, enabled in (("enforce_admins", True), ("allow_force_pushes", False),
+    for name, enabled in (("enforce_admins", True), ("required_conversation_resolution", True),
+                          ("allow_force_pushes", False),
                           ("allow_deletions", False)):
         setting = protection.get(name)
         if not isinstance(setting, dict) or setting.get("enabled") is not enabled:
             raise CollectionError("invalid_default_branch")
+    verify_merged_pull(client, repo_path, repo, branch_name, sha)
     return branch_name
+
+
+def verify_check_sources(client, repo_path, sha, run, jobs):
+    checks = client.pages(repo_path + "/commits/" + sha + "/check-runs", {"filter": "all"}, "check_runs")
+    suite = run.get("check_suite_id")
+    if type(suite) is not int or suite <= 0:
+        raise CollectionError("invalid_check_source")
+    by_url = {}
+    for check in checks:
+        url = check.get("url") if isinstance(check, dict) else None
+        if not isinstance(url, str) or not url or url in by_url:
+            raise CollectionError("invalid_check_source")
+        by_url[url] = check
+    for job in jobs:
+        url = job.get("check_run_url")
+        check = by_url.get(url) if isinstance(url, str) else None
+        if (not check or job.get("head_sha") != sha or check.get("head_sha") != sha
+                or check.get("name") != job.get("name") or check.get("status") != "completed"
+                or check.get("conclusion") != "success" or not isinstance(check.get("check_suite"), dict)
+                or check["check_suite"].get("id") != suite or not isinstance(check.get("app"), dict)
+                or check["app"].get("id") != GITHUB_ACTIONS_ID or check["app"].get("slug") != "github-actions"):
+            raise CollectionError("invalid_check_source")
 
 
 def image_state(client, owner, name, tag):
@@ -280,36 +379,45 @@ def image_state(client, owner, name, tag):
             "latest_version": latest_version}
 
 
-def collect(client, environment, event, checkout_sha, package):
+def collect(client, environment, event, checkout_sha, package, *, before_tag=False):
     repo = environment.get("GITHUB_REPOSITORY")
     sha = environment.get("GITHUB_SHA")
     ref = environment.get("GITHUB_REF")
     if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
             or not isinstance(sha, str) or not release_gate.SHA.fullmatch(sha)
-            or not isinstance(ref, str) or not ref.startswith("refs/tags/")
+            or not isinstance(ref, str)
             or environment.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or checkout_sha != sha
             or not isinstance(event, dict) or event.get("ref") != ref
             or ("after" in event and event["after"] != sha)
             or ("deleted" in event and event["deleted"] is not False)
             or not isinstance(event.get("inputs"), dict)
-            or event["inputs"].get("action") != "publish-image"
             or not isinstance(event.get("repository"), dict)
             or event["repository"].get("full_name") != repo):
         raise CollectionError("invalid_context")
-    tag = ref[len("refs/tags/"):]
-    if release_gate._version(tag) is None or not isinstance(package, dict) or package.get("version") != tag[1:]:
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str) or release_gate._version("v" + version) is None:
         raise CollectionError("invalid_version")
+    tag = "v" + version
+    action = event["inputs"].get("action")
+    if before_tag:
+        if repo != SOLO_REPOSITORY or ref != "refs/heads/main" or action != "validate":
+            raise CollectionError("invalid_context")
+    elif ref != "refs/tags/" + tag or action != "publish-image":
+        raise CollectionError("invalid_context")
     owner, name = repo.split("/")
     repo_path = "/repos/" + parse.quote(owner, safe="") + "/" + parse.quote(name, safe="")
     branch_name = protected_default_branch(client, repo_path, repo, sha)
-    if resolve_tag(client, repo_path, tag) != sha:
+    if not before_tag and resolve_tag(client, repo_path, tag) != sha:
         raise CollectionError("invalid_target_tag")
     runs = client.pages(repo_path + "/actions/workflows/ci.yml/runs",
-                        {"event": "push", "head_sha": sha}, "workflow_runs")
+                        {"event": "push", "branch": branch_name, "head_sha": sha}, "workflow_runs")
     for run in runs:
         if (not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0
                 or type(run.get("run_attempt")) is not int or run["run_attempt"] <= 0
                 or run.get("head_sha") != sha or run.get("event") != "push"
+                or run.get("head_branch") != branch_name
+                or not isinstance(run.get("repository"), dict) or run["repository"].get("full_name") != repo
+                or not isinstance(run.get("head_repository"), dict) or run["head_repository"].get("full_name") != repo
                 or run.get("path") != ".github/workflows/ci.yml"
                 or not isinstance(run.get("created_at"), str)
                 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", run["created_at"])):
@@ -330,22 +438,25 @@ def collect(client, environment, event, checkout_sha, package):
                                               or job["run_attempt"] != attempt))):
             raise CollectionError("invalid_jobs")
         job["run_attempt"] = attempt
+    verify_check_sources(client, repo_path, sha, run, jobs)
     tags = client.pages(repo_path + "/tags")
     releases = client.pages(repo_path + "/releases")
     for item in tags:
         if not isinstance(item, dict):
             raise CollectionError("invalid_inventory")
         if item.get("name") == tag:
+            if before_tag:
+                raise CollectionError("version_conflict")
             if not isinstance(item.get("commit"), dict) or item["commit"].get("sha") != sha:
                 raise CollectionError("invalid_target_tag")
             item.update(canonical_sha=sha, object_type="commit")
     image = image_state(client, owner, name, tag)
     current, _ = client.get(repo_path + f"/actions/runs/{run_id}")
     if not isinstance(current, dict) or any(current.get(key) != run.get(key) for key in
-            ("id", "run_attempt", "head_sha", "path", "event", "status", "conclusion")):
+            ("id", "run_attempt", "head_sha", "head_branch", "check_suite_id", "path", "event", "status", "conclusion")):
         raise CollectionError("invalid_run")
     protected_default_branch(client, repo_path, repo, sha, branch_name)
-    if resolve_tag(client, repo_path, tag) != sha:
+    if not before_tag and resolve_tag(client, repo_path, tag) != sha:
         raise CollectionError("invalid_target_tag")
     return {"tag": tag, "sha": sha, "package_version": package["version"], "run": run,
             "jobs": {"complete": True, "total_count": len(jobs), "jobs": jobs},
@@ -355,6 +466,9 @@ def collect(client, environment, event, checkout_sha, package):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--check-main"]):
+        return 1
+    before_tag = bool(sys.argv[1:])
     try:
         env = os.environ
         client = GitHub(env.get("GITHUB_TOKEN"), protection_token=env.pop("NP_BRANCH_PROTECTION_TOKEN", None))
@@ -367,6 +481,10 @@ def main():
                                       check=True, capture_output=True, text=True).stdout
         package = json.loads(package_text, object_pairs_hook=release_gate._unique_object,
                              parse_constant=release_gate._reject_constant)
+        if before_tag:
+            result = release_gate.check_candidate(collect(client, env, event, sha, package, before_tag=True))
+            print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+            return 0 if result["ready_for_tag"] else 1
         result = release_gate.evaluate(collect(client, env, event, sha, package))
     except CollectionError as exc:
         result = {"eligible": False, "reason": str(exc)}
