@@ -45,7 +45,7 @@ jobs:
           NP_JOB_RESULT: ${{ job.status }}
         run: |
           if [ -n "${NP_RUN_ID:-}" ]; then
-            python3 -B scripts/lifecycle.py ci-finish
+            exec python3 -B scripts/lifecycle.py ci-finish
           fi
           python3 -B scripts/lifecycle.py audit
       - name: 上传资源记录

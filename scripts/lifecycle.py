@@ -104,9 +104,12 @@ def port_listening(port: int) -> bool:
 
 def run_processes(run: dict) -> list[int]:
     """列出同用户、环境中带本 Run ID 的进程；只读扫描，不据此发信号。"""
+    # 扫描进程自身不属于受管工作，避免 ps 的继承环境成为虚假的残留。
+    scan_env = dict(os.environ)
+    scan_env.pop("NP_RUN_ID", None)
     result = subprocess.run(
         ["ps", "eww", "-ww", "-A", "-o", "pid=,stat=,uid=,command="],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=10, env=scan_env,
     )
     require(result.returncode == 0, "process-scan-failed")
     token = "NP_RUN_ID=" + run["id"]

@@ -56,7 +56,7 @@ jobs:
           NP_JOB_RESULT: ${{ job.status }}
         run: |
           if [ -n "${NP_RUN_ID:-}" ]; then
-            python3 -B scripts/lifecycle.py ci-finish
+            exec python3 -B scripts/lifecycle.py ci-finish
           fi
 
   validate:
@@ -115,7 +115,7 @@ jobs:
           NP_JOB_RESULT: ${{ job.status }}
         run: |
           if [ -n "${NP_RUN_ID:-}" ]; then
-            python3 -B scripts/lifecycle.py ci-finish
+            exec python3 -B scripts/lifecycle.py ci-finish
           fi
 
   build:
@@ -216,7 +216,7 @@ jobs:
           NP_JOB_RESULT: ${{ job.status }}
         run: |
           if [ -n "${NP_RUN_ID:-}" ]; then
-            python3 -B scripts/lifecycle.py ci-finish
+            exec python3 -B scripts/lifecycle.py ci-finish
           fi
       - name: Report publish failure
         if: failure()
@@ -310,7 +310,7 @@ jobs:
           NP_JOB_RESULT: ${{ job.status }}
         run: |
           if [ -n "${NP_RUN_ID:-}" ]; then
-            python3 -B scripts/lifecycle.py ci-finish
+            exec python3 -B scripts/lifecycle.py ci-finish
           fi
       - name: Report publish failure
         if: failure()

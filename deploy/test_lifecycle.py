@@ -175,6 +175,22 @@ class FakeDocker:
 
 
 class Lifecycle(unittest.TestCase):
+    def test_process_scan_does_not_mark_its_own_ps_as_worker(self):
+        from types import SimpleNamespace
+        run = {"id": "a" * 24}
+        process = SimpleNamespace(returncode=0, stdout="")
+        with patch.dict(os.environ, {"NP_RUN_ID": run["id"]}), \
+                patch.object(life.subprocess, "run", return_value=process) as execute:
+            self.assertEqual(life.run_processes(run), [])
+        self.assertNotIn("NP_RUN_ID", execute.call_args.kwargs["env"])
+
+    def test_process_scan_still_detects_other_workers(self):
+        from types import SimpleNamespace
+        run = {"id": "b" * 24}
+        output = f"999999 S {os.getuid()} worker NP_RUN_ID={run['id']}\n"
+        process = SimpleNamespace(returncode=0, stdout=output)
+        with patch.object(life.subprocess, "run", return_value=process):
+            self.assertEqual(life.run_processes(run), [999999])
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -821,6 +837,20 @@ print("sequential-port-reuse-ok")
         self.call("ci-finish", env=dict(env, GITHUB_JOB="other"), code=73)
         self.call("ci-finish", env=dict(env, NP_JOB_RESULT="cancelled"))
         self.verify(self.records()[0], "cancelled")
+
+    def test_ci_finalizer_exec_replaces_shell(self):
+        file = self.base / "job-exec"
+        env = dict(self.env, NP_ENVIRONMENT="ci", GITHUB_RUN_ID="2",
+                   GITHUB_JOB="check", GITHUB_ENV=str(file))
+        self.call("ci-begin", env=env)
+        env.update(dict(line.split("=", 1) for line in file.read_text().splitlines()))
+        env["NP_JOB_RESULT"] = "success"
+        result = subprocess.run(
+            ["bash", "-c", 'exec python3 -B "$1" ci-finish', "ci-finalizer", str(ROOT / "scripts/lifecycle.py")],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.verify(self.records()[0], "success")
 
     def test_mount_and_docker_identity_guards(self):
         with patch.object(Path, "is_mount", return_value=True):
