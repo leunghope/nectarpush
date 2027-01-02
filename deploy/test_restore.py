@@ -3,8 +3,8 @@
 Every directory-mode test invokes the real shell entrypoints
 (``deploy/backup.sh`` and ``deploy/restore.sh``) through ``subprocess`` so
 argument parsing, shell safety, archive publication, SQLite validation and
-rollback behaviour are all exercised together.  Docker is not available in
-this environment: container/volume code paths are driven by a small fake
+rollback behaviour are all exercised together.  Regardless of host Docker
+availability, container/volume code paths are driven by a small fake
 ``docker`` CLI placed first in ``PATH`` that records every invocation and
 simulates volume state with real directory trees.  The fake CLI is only used
 for orchestration assertions; all archive/DB integrity checks still run in
@@ -1806,14 +1806,21 @@ class BackupScriptTests(DeployTestCase):
         volume = self.volume_data("volok")
         volume.mkdir(parents=True)
         shutil.copyfile(self.db_path, volume / DB_NAME)
-        # Docker missing entirely.
+        # Even /usr/bin can contain Docker on CI. Expose only the tools needed
+        # before the missing-Docker check and by the backup cleanup trap.
+        no_docker = self.root / "bin-without-docker"
+        no_docker.mkdir()
+        for tool in ("bash", "dirname", "mkdir", "tr", "date", "mktemp", "chmod", "rm"):
+            executable = shutil.which(tool)
+            self.assertIsNotNone(executable, f"missing backup prerequisite: {tool}")
+            (no_docker / tool).symlink_to(Path(executable).absolute())
         out_no_docker = self.root / "out-no-docker"
         proc = self.run_backup(
             ["-v", "volok", "-o", str(out_no_docker), "--image", "img"],
-            env=clean_env({"PATH": "/usr/bin:/bin"}),
+            env=clean_env({"PATH": str(no_docker)}),
         )
         self.assert_rejected(proc, "数据卷备份需要 Docker")
-        self.assertEqual(list(out_no_docker.glob("*.tar.gz")), [])
+        self.assertEqual(list(out_no_docker.iterdir()), [])
         # Volume does not exist.
         proc = self.run_backup(
             ["-v", "missingvol", "-o", str(self.root / "out-missingvol"), "--image", "img"],

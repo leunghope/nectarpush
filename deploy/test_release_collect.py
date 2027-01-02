@@ -187,6 +187,31 @@ class PaginationTests(unittest.TestCase):
                     [FakeResponse(first, link), FakeResponse(second)]))
                 self.assertEqual(client.pages(path, key=key), list(range(101)))
 
+    def test_protection_token_is_limited_to_the_rules_endpoint(self):
+        branch = REPO + "/branches/release%2Fmain"
+        paths = [REPO, branch, branch + "/protection", REPO + "/actions/runs/10",
+                 "/users/example/packages/container/project/versions", branch + "/protection"]
+        opener = FakeOpener([FakeResponse({}) for _ in paths])
+        client = collector.GitHub("workflow", opener, protection_token="rules")
+        for path in paths:
+            client.get(path)
+        self.assertEqual([req.get_header("Authorization") for req in opener.requests],
+                         ["Bearer workflow", "Bearer workflow", "Bearer rules",
+                          "Bearer workflow", "Bearer workflow", "Bearer rules"])
+
+    def test_protection_read_error_does_not_retry_or_skip_validation(self):
+        for token in (None, "", "rules"):
+            with self.subTest(token=token):
+                opener = FakeOpener([error.HTTPError(collector.API, 403, "error", {}, None)])
+                client = collector.GitHub("workflow", opener, protection_token=token)
+                with self.assertRaises(collector.CollectionError):
+                    client.get(REPO + "/branches/main/protection")
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(opener.requests[0].get_header("Authorization"), "Bearer " + (token or "workflow"))
+        for token in ("invalid\nvalue", "invalid\rvalue"):
+            with self.assertRaises(collector.CollectionError):
+                collector.GitHub("workflow", protection_token=token)
+
     def test_http_errors_and_invalid_json_are_rejected(self):
         for status in (403, 404, 500):
             with self.subTest(status=status):

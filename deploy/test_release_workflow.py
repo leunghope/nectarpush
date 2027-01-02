@@ -86,6 +86,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
             check = step(jobs[name], check_name)
             self.assertEqual(check['run'].strip(), 'python3 -B deploy/release_collect.py')
             self.assertNotIn('if', check)
+            self.assertEqual(check['env'], {
+                'GITHUB_TOKEN': '${{ github.token }}',
+                'NP_BRANCH_PROTECTION_TOKEN': '${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}',
+            })
+        self.assertEqual(str(doc).count('secrets.NP_BRANCH_PROTECTION_TOKEN'), 2)
         merge = jobs['merge']
         self.assertLess(merge['steps'].index(step(merge, 'Recheck release inputs immediately before manifest publication')),
                         merge['steps'].index(step(merge, 'Create multi-arch manifest')))
@@ -190,6 +195,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_negative_mutations(self):
         mutations = {
+            '保护令牌暴露给构建任务': lambda doc: doc['jobs']['build'].__setitem__(
+                'env', {'TOKEN': '${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}'}),
             '缺少 preflight 依赖': lambda doc: doc['jobs']['build'].pop('needs'),
             'latest 默认开启': lambda doc: doc['on']['workflow_dispatch']['inputs']['promote_latest'].__setitem__('default', True),
             'push 可以发布': lambda doc: doc['jobs']['build'].__setitem__('if', "github.event_name == 'push'"),

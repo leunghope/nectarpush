@@ -26,18 +26,23 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token, opener=None):
-        if not token or "\n" in token or "\r" in token:
+    def __init__(self, token, opener=None, *, protection_token=None):
+        if not token or any("\n" in value or "\r" in value for value in (token, protection_token or "")):
             raise CollectionError("invalid_context")
         self.token = token
+        self.protection_token = protection_token
         self.opener = opener or request.build_opener(NoRedirect())
 
     def get(self, path, params=None):
         url = API + path
         if params:
             url += "?" + parse.urlencode(params)
+        # Administration: read is only needed for the branch protection endpoint.
+        token = self.token
+        if self.protection_token and re.fullmatch(r"/repos/[^/]+/[^/]+/branches/[^/]+/protection", path):
+            token = self.protection_token
         req = request.Request(url, headers={
-            "Authorization": "Bearer " + self.token,
+            "Authorization": "Bearer " + token,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         })
@@ -297,7 +302,7 @@ def collect(client, environment, event, checkout_sha, package):
 def main():
     try:
         env = os.environ
-        client = GitHub(env.get("GITHUB_TOKEN"))
+        client = GitHub(env.get("GITHUB_TOKEN"), protection_token=env.pop("NP_BRANCH_PROTECTION_TOKEN", None))
         with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as source:
             event = json.load(source, object_pairs_hook=release_gate._unique_object,
                               parse_constant=release_gate._reject_constant)

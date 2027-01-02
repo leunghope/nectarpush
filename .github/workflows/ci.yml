@@ -206,8 +206,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs: tools
-    env:
-      NP_STATIC_LOG: ${{ github.workspace }}/../static-gate.log
+    # Explicit bash enables pipefail so tee cannot mask a failed check.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Register isolated run
@@ -215,6 +217,8 @@ jobs:
       - name: Initialize static gate log
         run: |
           set -euo pipefail
+          NP_STATIC_LOG="$RUNNER_TEMP/static-gate.log"
+          printf 'NP_STATIC_LOG=%s\n' "$NP_STATIC_LOG" >> "$GITHUB_ENV"
           : > "$NP_STATIC_LOG"
       - name: Snapshot clean worktree baseline
         run: node scripts/verify-worktree.mjs before > "$RUNNER_TEMP/worktree.before.json"
@@ -314,7 +318,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: static-gate-log
-          path: ${{ env.NP_STATIC_LOG }}
+          path: ${{ runner.temp }}/static-gate.log
           if-no-files-found: warn
           retention-days: 7
       - name: Remove static gate log
@@ -795,6 +799,18 @@ jobs:
           "$MAMBA" create -y -p "$RUNNER_TEMP/np-pg-base" -c conda-forge postgresql=17.12
           "$RUNNER_TEMP/np-mysql-base/bin/mysqld" --version
           "$RUNNER_TEMP/np-pg-base/bin/postgres" --version
+      - name: Verify TLS fixture redaction, failure recovery and cleanup without skips
+        env:
+          NP_MYSQL_BASE: ${{ runner.temp }}/np-mysql-base
+          NP_PG_BASE: ${{ runner.temp }}/np-pg-base
+          NP_TLS_KEEP: "0"
+        run: |
+          set -euo pipefail
+          export NP_TLS_TEST_GOCACHE="$(go env GOCACHE)"
+          log="$NP_RUN_WORK/tls-fixture-tests.log"
+          python3 -B scripts/lifecycle.py run --purpose tls -- python3 -B deploy/test_tls_fixture_logs.py 2>&1 | tee "$log"
+          # unittest also exits zero on skips, but prints OK (skipped=N).
+          grep -Fxq 'OK' "$log"
       - name: Provision fresh EMPTY verification databases (integration/test/e2e only)
         env:
           NP_MYSQL_BIN: ${{ runner.temp }}/np-mysql-base/bin/mysql

@@ -49,6 +49,7 @@ jobs:
       - name: Collect and validate trusted release inputs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          NP_BRANCH_PROTECTION_TOKEN: ${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}
         run: python3 -B deploy/release_collect.py
       - name: Confirm resource cleanup
         if: always()
@@ -279,6 +280,7 @@ jobs:
       - name: Recheck release inputs immediately before manifest publication
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          NP_BRANCH_PROTECTION_TOKEN: ${{ secrets.NP_BRANCH_PROTECTION_TOKEN }}
         run: python3 -B deploy/release_collect.py
 
       - name: Create multi-arch manifest
